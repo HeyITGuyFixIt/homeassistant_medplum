@@ -228,7 +228,6 @@ class HoursSinceDoseSensor(MedplumSensor):
     """Hours since the last administration of one assigned medication."""
 
     _attr_native_unit_of_measurement = "h"
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING  # restarts on each dose; use raw attribute if you graph it
 
     def __init__(self, base: MedplumBaseEntity, med_key: str, med_slug: str) -> None:
         super().__init__(
