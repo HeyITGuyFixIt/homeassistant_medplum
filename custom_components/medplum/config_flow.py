@@ -185,6 +185,12 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
+        """Entry point HA calls first; delegates to the server step."""
+        return await self.async_step_server(user_input)
+    
+    async def async_step_server(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
         """Step 1: server + credentials, validated live."""
         errors: dict[str, str] = {}
         if user_input is not None:
