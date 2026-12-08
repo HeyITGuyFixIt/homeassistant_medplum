@@ -167,16 +167,16 @@ async def _async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) -
             {
                 "subject": f"Patient/{patient_id}",
                 "code": f"{RXNORM_SYSTEM}|{rxnorm}",
-                "date": f"ge{since}",
                 "_count": str(MED_PAGE_SIZE),
             },
         )
     except MedplumError as err:
         raise HomeAssistantError(f"Guardrail check failed: {err}") from err
+    cutoff = dt_util.utcnow() - timedelta(hours=24)
     times = [
         t
         for t in (parse_instant(a.get("effectiveDateTime")) for a in recent)
-        if t is not None
+        if t is not None and t >= cutoff
     ]
     count_24h = len(times)
     max_doses = assignment.get(ASSIGN_MAX_DOSES_24H)
