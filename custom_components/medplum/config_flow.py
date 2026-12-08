@@ -131,7 +131,12 @@ async def _async_user_options(hass: HomeAssistant) -> dict[str, str]:
     """HA user choices, resolved asynchronously. Presentation-level only."""
     options = {_USER_NONE: "(no link)"}
     try:
-        users = await hass.auth.async_list_users()
+        users_by_method = (
+          hass.auth.async_get_users
+          if hasattr(hass.auth, "async_get_users")
+          else hass.auth.async_list_users
+        )
+        users = await users_by_method()
         for user in users:
             options[user.id] = user.name or user.id[:8]
     except Exception:  # noqa: BLE001 - non-fatal convenience field
@@ -180,6 +185,7 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._selected_ids: list[str] = []
         self._patient_queue: list[str] = []
         self._configured: list[dict[str, Any]] = []
+        self._dob_by_id: dict[str, str] = {}
 
     # ------------------------------------------------------------------ setup
     async def async_step_user(
@@ -221,6 +227,9 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     self._server = dict(user_input)
                     self._discovered = {
                         p["id"]: patient_label(p) for p in patients
+                    }
+                    self._dob_by_id = {
+                        p["id"]: p.get("birthDate") for p in patients
                     }
                     return await self.async_step_patients()
 
