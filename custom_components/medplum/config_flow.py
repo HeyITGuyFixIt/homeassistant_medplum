@@ -365,6 +365,12 @@ class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
             ],
         )
 
+    async def async_step_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Submission target for the options picker form."""
+        return await self.async_step_init(user_input)
+
     # ------------------------------------------------------------- rediscover
     async def async_step_rediscover(
         self, user_input: dict[str, Any] | None = None
