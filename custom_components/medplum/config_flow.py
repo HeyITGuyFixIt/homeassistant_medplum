@@ -87,7 +87,7 @@ def patient_label(resource: dict[str, Any]) -> str:
     if not parts:
         parts.append(resource.get("id", "unnamed"))
     birth = resource.get("birthDate")
-    return f"{parts[0]} ({birth})" if birth else parts[0]
+    return parts[0]
 
 
 def effective_catalog(entry_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -264,7 +264,10 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
             ),
             errors=errors or {},
-            description_placeholders={"patient_name": label},
+            description_placeholders={
+              "patient_name": label,
+              "patient_dob": self._dob_by_id.get(pid) or "unknown",
+            },
         )
 
     async def async_step_patient(
