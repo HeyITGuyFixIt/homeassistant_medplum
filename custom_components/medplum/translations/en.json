@@ -19,7 +19,7 @@
         }
       },
       "patient": {
-        "title": "Configure {patient_name}",
+        "title": "Configure {patient_name} (born {patient_dob})",
         "description": "Choose which catalog medications this patient takes. You can refine doses and limits in options later.",
         "data": {
           "name": "Display name",
