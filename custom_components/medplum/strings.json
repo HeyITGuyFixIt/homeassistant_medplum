@@ -1,0 +1,119 @@
+# =============================================================================
+# FILE: custom_components/medplum/strings.json
+# =============================================================================
+{
+  "title": "Medplum",
+  "config": {
+    "step": {
+      "server": {
+        "title": "Connect to your Medplum server",
+        "description": "Enter the base URL of your self-hosted Medplum instance and the client-credentials of a ClientApplication created in your project.",
+        "data": {
+          "base_url": "Base URL",
+          "client_id": "Client ID",
+          "client_secret": "Client secret"
+        }
+      },
+      "patients": {
+        "title": "Select patients to connect",
+        "description": "Patients found in the Medplum project. Nothing is connected until you select it here.",
+        "data": {
+          "patients": "Patients"
+        }
+      },
+      "patient": {
+        "title": "Configure {patient_name}",
+        "description": "Choose which catalog medications this patient takes. You can refine doses and limits in options later.",
+        "data": {
+          "name": "Display name",
+          "medications": "Medications",
+          "dose_text": "Default dose text",
+          "user_id": "Link to Home Assistant user (optional)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the Medplum server.",
+      "invalid_auth": "Authentication failed: check the client ID and secret.",
+      "no_patients": "No Patient resources were found in this project.",
+      "empty_rxnorm": "Medication '{key}' has no RxNorm code set and cannot be assigned. Add its code in options (verify at RxNav)."
+    },
+    "abort": {
+      "already_configured": "This Medplum server is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "menu": {
+        "title": "Medplum options",
+        "menu_options": {
+          "rediscover": "Discover patients",
+          "edit_patient": "Edit a patient",
+          "manage_medications": "Manage custom medications",
+          "settings": "Tracking settings"
+        }
+      },
+      "patients": {
+        "title": "Connected patients",
+        "description": "Checked patients are connected. Unchecking removes their entities; data is kept on the Medplum server.",
+        "data": {
+          "patients": "Patients"
+        }
+      },
+      "pick_patient": {
+        "title": "Choose a patient",
+        "data": {
+          "patient": "Patient"
+        }
+      },
+      "edit_patient": {
+        "title": "Edit {patient_name}",
+        "data": {
+          "name": "Display name",
+          "medications": "Medications",
+          "dose_text": "Default dose text",
+          "user_id": "Link to Home Assistant user (optional)"
+        }
+      },
+      "add_medication": {
+        "title": "Add a custom medication",
+        "description": "Verify the RxNorm code at https://mor.nlm.nih.gov/RxNav/ first. Term type SCD is preferred.",
+        "data": {
+          "key": "Catalog key (letters, numbers, underscore)",
+          "rxnorm": "RxNorm RxCUI",
+          "display": "Display name",
+          "default_dose_text": "Default dose text",
+          "max_doses_24h": "Maximum doses per 24 hours",
+          "min_spacing_h": "Minimum hours between doses"
+        }
+      },
+      "remove_medication": {
+        "title": "Remove custom medications",
+        "description": "Removing a medication does not delete anything on the Medplum server. Assignments referencing it will be dropped.",
+        "data": {
+          "keys": "Custom medications to remove"
+        }
+      },
+      "manage_medications": {
+        "title": "Manage medications",
+        "menu_options": {
+          "add": "Add a medication",
+          "remove": "Remove a custom medication"
+        }
+      },
+      "settings": {
+        "title": "Tracking settings",
+        "data": {
+          "fever_threshold": "Fever threshold (°C)",
+          "scan_interval": "Poll interval (seconds)",
+          "episode_gap_hours": "Hours below threshold to close a fever episode"
+        }
+      }
+    },
+    "error": {
+      "empty_rxnorm": "Medication '{key}' has no RxNorm code and cannot be assigned.",
+      "bad_key": "Keys may only contain letters, numbers and underscores.",
+      "key_exists": "That key already exists in the catalog."
+    }
+  }
+}
