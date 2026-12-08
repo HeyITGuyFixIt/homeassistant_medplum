@@ -301,7 +301,12 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"Medplum ({data[CONF_BASE_URL]})", data=data
         )
-
+    @staticmethod
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> MedplumOptionsFlowHandler:
+        """Create the options flow. No constructor: it reads self.config_entry."""
+        return MedplumOptionsFlowHandler()
 
 def multi_select(options: dict[str, str]) -> selector.SelectSelector:
     """Checkbox multi-select (value=key, label=display)."""
@@ -320,8 +325,12 @@ def multi_select(options: dict[str, str]) -> selector.SelectSelector:
 class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
     """Options: rediscover / edit patient / manage medications / settings."""
 
-    def __init__(self, entry: config_entries.ConfigEntry) -> None:
-        self.entry = entry
+    _edit_state: dict[str, Any] | None = None
+
+    @property
+    def entry(self) -> config_entries.ConfigEntry:
+        """Modern OptionsFlow: the entry arrives as self.config_entry."""
+        return self.config_entry
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
