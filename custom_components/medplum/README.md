@@ -1,6 +1,3 @@
-# =============================================================================
-# FILE: custom_components/medplum/README.md (repo root)
-# =============================================================================
 # Medplum for Home Assistant
 
 Custom Home Assistant integration for a self-hosted [Medplum](https://www.medplum.com/)
