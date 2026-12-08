@@ -208,9 +208,11 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             try:
                 await client.async_get_access_token()
                 patients = await client.async_get_patients()
-            except MedplumAuthError:
+            except MedplumAuthError as err:
+                _LOGGER.warning("Medplum auth check failed: %s", err)
                 errors["base"] = "invalid_auth"
-            except MedplumError:
+            except MedplumError as err:
+                _LOGGER.warning("Medplum connection check failed: %s", err)
                 errors["base"] = "cannot_connect"
             else:
                 if not patients:
