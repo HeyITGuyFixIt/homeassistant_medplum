@@ -79,7 +79,7 @@ class MedplumClient:
                         f"Token request failed (HTTP {resp.status}): {body[:300]}"
                     )
                 payload = _safe_json(body)
-        except aiohttp.ClientError as err:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise MedplumError(f"Cannot reach Medplum at {self.base_url}: {err}") from err
 
         token = payload.get("access_token")
@@ -119,7 +119,7 @@ class MedplumClient:
             ) as resp:
                 status = resp.status
                 body = await resp.text()
-        except aiohttp.ClientError as err:
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise MedplumError(f"Request to {url} failed: {err}") from err
 
         if status == 401 and _retry_on_401:
