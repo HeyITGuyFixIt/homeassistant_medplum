@@ -1,0 +1,78 @@
+# =============================================================================
+# FILE: custom_components/medplum/services.yaml
+# =============================================================================
+log_temperature:
+  name: Log temperature
+  description: >-
+    Records a body temperature reading as a FHIR Observation on the Medplum
+    server for a connected patient, then refreshes affected entities.
+  fields:
+    patient_id:
+      name: Patient
+      description: The Medplum Patient resource ID (shown in integration options).
+      required: true
+      example: "7f3a..."
+      selector:
+        text:
+    temperature:
+      name: Temperature
+      description: Body temperature in degrees Celsius.
+      required: true
+      example: 38.2
+      selector:
+        number:
+          min: 30
+          max: 43
+          step: 0.1
+          unit_of_measurement: "°C"
+    effective_datetime:
+      name: Timestamp
+      description: >-
+        Optional. Effective time of the reading (RFC 3339 with timezone).
+        Defaults to now. Example: 2026-12-08T02:30:00-05:00
+      required: false
+      example: "2026-12-08T02:30:00-05:00"
+      selector:
+        text:
+
+log_medication:
+  name: Log medication administration
+  description: >-
+    Records a FHIR MedicationAdministration for a connected patient, subject
+    to the 24-hour dose cap and minimum spacing guardrails. Refused calls
+    raise an error describing the violated rule; set force to override.
+  fields:
+    patient_id:
+      name: Patient
+      description: The Medplum Patient resource ID.
+      required: true
+      example: "7f3a..."
+      selector:
+        text:
+    medication:
+      name: Medication
+      description: The catalog key of the medication (e.g. acetaminophen_susp).
+      required: true
+      example: acetaminophen_susp
+      selector:
+        text:
+    effective_datetime:
+      name: Timestamp
+      description: >-
+        Optional. Administration time (RFC 3339). Defaults to now. Used when
+        backfilling; future timestamps are accepted but excluded from 24h
+        guardrails only if older than 24h. Leave unset for real-time logging.
+      required: false
+      example: "2026-12-08T02:30:00-05:00"
+      selector:
+        text:
+    force:
+      name: Override guardrails
+      description: >-
+        If true, write even when the 24h cap or spacing minimum would refuse.
+        The resource is still recorded with accurate timestamps.
+      required: false
+      default: false
+      selector:
+        boolean:
+
