@@ -234,7 +234,7 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="patients",
             data_schema=vol.Schema(
-                {vol.Optional(CONF_PATIENTS): cv_multi(self._discovered)}
+                {vol.Optional(CONF_PATIENTS): multi_select(self._discovered)}
             ),
             description_placeholders={"count": str(len(self._discovered))},
         )
@@ -251,7 +251,7 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Optional(ATTR_PATIENT_NAME, default=label): str,
-                    vol.Optional(ATTR_MEDICATIONS): cv_multi(meds),
+                    vol.Optional(ATTR_MEDICATIONS): multi_select(meds),
                     vol.Optional(ATTR_USER_ID, default=_USER_NONE): vol.In(users),
                 }
             ),
@@ -303,11 +303,18 @@ class MedplumConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
-def cv_multi(options: dict[str, str]):
-    """vol multi-select helper (dict of value -> label)."""
-    from homeassistant.core import callback as _cb  # noqa: F401
-
-    return vol.In(options)
+def multi_select(options: dict[str, str]) -> selector.SelectSelector:
+    """Checkbox multi-select (value=key, label=display)."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[
+                selector.SelectOptionDict(value=k, label=v)
+                for k, v in options.items()
+            ],
+            multiple=True,
+            mode=selector.SelectSelectorMode.LIST,
+        )
+    )
 
 
 class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
@@ -366,7 +373,7 @@ class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
                 {
                     vol.Optional(
                         CONF_PATIENTS, default=sorted(connected.keys())
-                    ): cv_multi(options)
+                    ): multi_select(options)
                 }
             ),
             errors=errors,
@@ -449,7 +456,7 @@ class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
                     ): str,
                     vol.Optional(
                         ATTR_MEDICATIONS, default=current
-                    ): cv_multi(meds),
+                    ): multi_select(meds),
                     vol.Optional(
                         ATTR_USER_ID, default=patient.get(ATTR_USER_ID) or _USER_NONE
                     ): vol.In(users),
@@ -539,7 +546,7 @@ class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
             step_id="remove_medication",
             data_schema=vol.Schema(
                 {
-                    vol.Optional("keys"): cv_multi(
+                    vol.Optional("keys"): multi_select(
                         {k: v.get(CAT_DISPLAY, k) for k, v in custom.items()}
                     )
                 }
