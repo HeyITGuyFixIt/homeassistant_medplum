@@ -71,7 +71,7 @@ DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
         CAT_SPACING_H: 4.0,
     },
     "ibuprofen_susp": {
-        CAT_RXNORM: "",  # TODO: verify RxCUI on RxNav before enabling
+        CAT_RXNORM: "197803", 
         CAT_DISPLAY: "ibuprofen 100 MG/5ML Oral Suspension",
         CAT_DOSE_TEXT: "5 mL oral suspension",
         CAT_MAX_DOSES_24H: 4,
