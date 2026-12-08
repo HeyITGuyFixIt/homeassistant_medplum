@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 
+from .const import MAX_POLL_PAGES, PAGE_SIZE
+
 _LOGGER = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 30
