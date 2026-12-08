@@ -112,22 +112,26 @@ class MedplumCoordinator(DataUpdateCoordinator[dict[str, PatientData]]):
 
         # --- MedicationAdministrations per assigned med ---------------------
         catalog = effective_catalog_for_entry(self.entry.data)
-        window_start = (dt_util.utcnow() - timedelta(days=MED_WINDOW_DAYS)).isoformat()
+        window_start_dt = dt_util.utcnow() - timedelta(days=MED_WINDOW_DAYS)
         for assignment in conf.get(ATTR_MEDICATIONS) or []:
             key = assignment[ASSIGN_KEY]
             rxnorm = catalog.get(key, {}).get(CAT_RXNORM)
             if not rxnorm:
                 data.doses[key] = []
                 continue
-            admins = await self.client.async_search(
-                "MedicationAdministration",
-                {
-                    "subject": f"Patient/{pid}",
-                    "code": f"{RXNORM_SYSTEM}|{rxnorm}",
-                    "date": f"ge{window_start}",
-                    "_count": str(MED_PAGE_SIZE),
-                },
-            )
+            admins = [
+                a
+                for a in await self.client.async_search(
+                    "MedicationAdministration",
+                    {
+                        "subject": f"Patient/{pid}",
+                        "code": f"{RXNORM_SYSTEM}|{rxnorm}",
+                        "_count": str(MED_PAGE_SIZE),
+                    },
+                )
+                if (when := parse_instant(a.get("effectiveDateTime")))
+                and when >= window_start_dt
+            ]
             doses: list[MedDose] = []
             for admin in admins:
                 if admin.get("status") == "entered-in-error":
