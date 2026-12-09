@@ -17,7 +17,6 @@ from .const import (
     DOMAIN,
 )
 from .services import log_medication_internal
-from .util_dt import utcnow  # thin shim; see notes — replace with dt_util.utcnow
 
 _LOGGER = logging.getLogger(__name__)
 
