@@ -70,7 +70,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             {
                 vol.Required(ATTR_DEVICE_ID): selector.DeviceSelector(
                     selector.DeviceSelectorConfig(
-                        filter=[selector.DeviceFilterEntry(integration=DOMAIN)]
+                        filter=[{"integration": DOMAIN}]
                     )
                 ),
                 vol.Required(ATTR_MEDICATION_KEY): selector.SelectSelector(
