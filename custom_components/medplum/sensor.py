@@ -75,6 +75,7 @@ class MedplumPatientSensor(SensorEntity):
     """
 
     _attr_should_poll = False
+    _attr_has_entity_name = True
 
     def __init__(
         self,
@@ -114,6 +115,10 @@ class TemperatureSensor(MedplumPatientSensor):
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_state_class = SensorStateClass.MEASUREMENT
 
+    @property
+    def name(self) -> str:
+        return f"temperature"
+    
     @property
     def unique_id(self) -> str:
         return f"{self._pid}_temperature"
@@ -177,7 +182,7 @@ class Doses24hSensor(MedplumPatientSensor):
 
     @property
     def name(self) -> str:
-        return f"{self._patient_conf.get('name')} {self._med['display']} doses (24h)"
+        return f"{self._med['display']} doses (24h)"
 
     @property
     def native_value(self) -> int | None:
@@ -220,10 +225,7 @@ class HoursSinceDoseSensor(MedplumPatientSensor):
 
     @property
     def name(self) -> str:
-        return (
-            f"{self._patient_conf.get('name')} hours since "
-            f"{self._med['display']}"
-        )
+        return f"hours since {self._med['display']}"
 
     @property
     def native_value(self) -> float | None:
@@ -259,7 +261,7 @@ class EpisodeLedgerSensor(MedplumPatientSensor):
 
     @property
     def name(self) -> str:
-        return f"{self._patient_conf.get('name')} fever episodes"
+        return f"fever episodes"
 
     @property
     def native_value(self) -> int | None:
