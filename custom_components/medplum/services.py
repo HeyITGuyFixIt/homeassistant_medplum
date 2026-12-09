@@ -46,8 +46,7 @@ from .api import MedplumClient, MedplumError
 from .models import (
     DoseRecord,
     evaluate_guardrail,
-    parse_administrations,
-    parse_instant,
+    parse_administrations
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -79,18 +78,31 @@ def find_patient_conf(hass: HomeAssistant, patient_id: str) -> dict[str, Any]:
 
 
 def parse_effective(value: Any) -> datetime:
-    """Coerce the service's datetime field to an aware UTC datetime (now if absent)."""
+    """Coerce the service's datetime field to an aware UTC datetime (now if absent).
+
+    Timezone-less inputs are interpreted in HA's configured timezone —
+    the datetime selector submits naive values. Reading FHIR remains
+    strict; authoring assumes local time.
+    """
+    from homeassistant.util import dt as dt_util
+
     if value is None:
         return dt_util.utcnow()
     if isinstance(value, datetime):
-        return dt_util.as_utc(value) if value.tzinfo is None else value
-    parsed = parse_instant(str(value))
-    if parsed is None:
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+        return value
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
         raise HomeAssistantError(
-            "effective_datetime must be an ISO datetime with a timezone "
-            "(e.g. 2026-12-08T21:14:00-05:00)"
-        )
-    return parsed
+            "effective_datetime must be an ISO datetime (e.g. 2026-12-08T21:14:00"
+            " or with an explicit timezone offset)"
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    return dt_util.as_utc(parsed)
 
 
 # ----------------------------------------------------------------------
