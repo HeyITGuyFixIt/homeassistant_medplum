@@ -98,6 +98,7 @@ def parse_effective(value: Any) -> datetime:
 # ----------------------------------------------------------------------
 async def async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -> None:
     """Validate + convert, then write a coded FHIR Observation."""
+    _LOGGER.info("log_temperature called: data=%s", {k: v for k, v in call.data.items()})
     patient_id = resolve_patient_id(hass, call.data[ATTR_DEVICE_ID])
     patient_conf = find_patient_conf(hass, patient_id)
 
