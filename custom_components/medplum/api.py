@@ -84,7 +84,6 @@ class MedplumClient:
                         f"Token request failed (HTTP {resp.status}): {body[:300]}"
                     )
                 try:
-                    payload = Any  # noqa: F841 — placeholder, replaced below
                     payload = _loads(body)
                 except ValueError as err:
                     raise MedplumAuthError(
