@@ -463,19 +463,30 @@ class MedplumOptionsFlowHandler(OptionsFlow):
     async def async_step_edit_patient(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Pick a connected patient, then edit their assignment + user link."""
-        errors: dict[str, str] = {}
+        """Phase 1: pick which connected patient to edit."""
+        if user_input is not None:
+            self._edit_state = {"pid": user_input["pid"]}
+            return await self.async_step_edit_detail(None)
+
         patients = {p["id"]: p for p in self.entry.data.get(CONF_PATIENTS, [])}
+        options = {pid: p.get("name", pid) for pid, p in patients.items()}
+        return self.async_show_form(
+            step_id="edit_patient",
+            data_schema=vol.Schema(
+                {vol.Required("pid"): single_select(options)}
+            ),
+        )
+
+    async def async_step_edit_detail(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Phase 2: edit one patient's medications and user link."""
+        patients = {p["id"]: p for p in self.entry.data.get(CONF_PATIENTS, [])}
+        pid = self._edit_state["pid"]
+        conf = patients[pid]
         catalog = coded_catalog(effective_catalog(self.entry))
 
-        if user_input is not None and "pid" in user_input:
-            pid = user_input["pid"]
-            self._edit_state = {"pid": pid}
-            user_input = None  # advance to edit form for this pid
-
-        if user_input is not None and self._edit_state:
-            # Edit form submitted
-            pid = self._edit_state["pid"]
+        if user_input is not None:
             meds = sorted(user_input.get(ATTR_MEDICATIONS, []))
             user_id = user_input.get(ATTR_USER_ID) or None
             new_list = []
@@ -491,35 +502,21 @@ class MedplumOptionsFlowHandler(OptionsFlow):
             self._update_data({CONF_PATIENTS: new_list})
             return await self.async_step_init(None)
 
-        if self._edit_state:
-            pid = self._edit_state["pid"]
-            conf = patients[pid]
-            current = [m["key"] for m in conf.get(ATTR_MEDICATIONS, [])]
-            users = await self._async_user_options()
-            return self.async_show_form(
-                step_id="edit_patient",
-                data_schema=vol.Schema(
-                    {
-                        vol.Optional(
-                            ATTR_MEDICATIONS, default=current
-                        ): multi_select(catalog),
-                        vol.Optional(
-                            ATTR_USER_ID,
-                            default=conf.get(ATTR_USER_ID) or "",
-                        ): single_select(users),
-                    }
-                ),
-                description_placeholders={
-                    "patient_name": conf.get("name", pid),
-                },
-            )
-
-        # Picker phase
-        options = {pid: p.get("name", pid) for pid, p in patients.items()}
+        current = [m["key"] for m in conf.get(ATTR_MEDICATIONS, [])]
+        users = await self._async_user_options()
         return self.async_show_form(
-            step_id="edit_patient",
-            data_schema=vol.Schema({vol.Required("pid"): single_select(options)}),
-            errors=errors,
+            step_id="edit_detail",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        ATTR_MEDICATIONS, default=current
+                    ): multi_select(catalog),
+                    vol.Optional(
+                        ATTR_USER_ID, default=conf.get(ATTR_USER_ID) or ""
+                    ): single_select(users),
+                }
+            ),
+            description_placeholders={"patient_name": conf.get("name", pid)},
         )
 
     # Manage medications ------------------------------------------------------
