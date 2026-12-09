@@ -9,5 +9,5 @@
   "issue_tracker": "https://github.com/HeyITGuyFixIt/homeassistant_medplum/issues",
   "requirements": [],
   "single_config_entry": false,
-  "version": "1.0.14"
+  "version": "1.0.15"
 }
