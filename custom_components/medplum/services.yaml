@@ -68,6 +68,30 @@ log_medication:
               value: "acetaminophen_susp"
             - label: "Ibuprofen 100 mg/5 mL suspension (20 mg/mL)"
               value: "ibuprofen_susp"
+        dose_value:
+      name: Dose amount
+      description: Amount actually given — leave blank to use the patient's stored dose
+      required: false
+      selector:
+        number:
+          min: 0.1
+          max: 60
+          step: 0.1
+          mode: box
+    dose_unit:
+      name: Dose unit
+      description: Unit of the dose amount (default mL)
+      required: false
+      default: "ml"
+      selector:
+        select:
+          options:
+            - label: "mL (milliliters)"
+              value: "ml"
+            - label: "mg (milligrams)"
+              value: "mg"
+            - label: "Tablet(s)"
+              value: "tab"
     effective_datetime:
       name: Given at
       description: When the dose was given (leave blank for now)
