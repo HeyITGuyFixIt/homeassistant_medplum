@@ -41,8 +41,8 @@
                 "description": "Born {patient_dob}. Assign medications ({remaining} remaining)."
             },
             "edit_patient": {
-                "title": "Edit {patient_name}",
-                "description": "Update assigned medications and the linked Home Assistant user."
+                "title": "Edit patient",
+                "description": "Update assigned medications and the linked Home Assistant user for {patient_name}."
             },
             "manage_medications": { "title": "Medication catalog" },
             "add_medication": {
