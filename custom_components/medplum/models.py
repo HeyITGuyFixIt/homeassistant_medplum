@@ -9,17 +9,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from .const import (
-    ATTR_MEDICATIONS,
-    CONF_EPISODE_GAP_H,
-    CONF_FEVER_THRESHOLD,
-    DEFAULT_EPISODE_GAP_H,
-    DEFAULT_FEVER_THRESHOLD,
-)
-
-MAX_TEMPS_KEPT = 500  # per patient, newest first, from the poll
-
-
 def parse_instant(value: Any) -> datetime | None:
     """Parse an ISO-8601 datetime from FHIR; None on missing/unparseable.
 
