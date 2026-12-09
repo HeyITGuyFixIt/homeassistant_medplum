@@ -2,13 +2,22 @@
 from __future__ import annotations
 
 import logging
+import voluptuous as vol
 
+from homeassistant.helpers import selector
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import MedplumClient, MedplumError
+from .config_flow import effective_catalog
 from .const import (
+    ATTR_DEVICE_ID,
+    ATTR_EFFECTIVE_DATETIME,
+    ATTR_FORCE,
+    ATTR_MEDICATION_KEY,
+    CAT_DISPLAY,
+    CAT_RXNORM,
     CONF_BASE_URL,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
@@ -47,23 +56,56 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     if not hass.services.has_service(DOMAIN, SERVICE_LOG_TEMPERATURE):
+        # -- Service registration -------------------------------------------
+        # Temperature keeps its static schema from services.yaml.
+        # log_medication is re-registered on EVERY entry setup so its
+        # medication picker reflects the current catalog (defaults + custom).
+        med_options: dict[str, str] = {}
+        for e in hass.config_entries.async_entries(DOMAIN):
+            for key, med in effective_catalog(e).items():
+                if med.get(CAT_RXNORM):  # uncoded meds are never selectable
+                    med_options.setdefault(key, med[CAT_DISPLAY])
+    
+        med_schema = vol.Schema(
+            {
+                vol.Required(ATTR_DEVICE_ID): selector.DeviceSelector(
+                    selector.DeviceSelectorConfig(
+                        filter=[selector.DeviceFilterEntry(integration=DOMAIN)]
+                    )
+                ),
+                vol.Required(ATTR_MEDICATION_KEY): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value=k, label=v)
+                            for k, v in sorted(med_options.items())
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(ATTR_EFFECTIVE_DATETIME): selector.DateTimeSelector(),
+                vol.Optional(ATTR_FORCE, default=False): selector.BooleanSelector(),
+            }
+        )
+    
         async def _handle_temp(call):
             try:
                 await svc.async_handle_log_temperature(hass, call)
             except Exception:
                 _LOGGER.exception("log_temperature failed")
                 raise
-
+    
         async def _handle_med(call):
             try:
                 await svc.async_handle_log_medication(hass, call)
-                raise
             except Exception:
                 _LOGGER.exception("log_medication failed")
                 raise
-
-        hass.services.async_register(DOMAIN, SERVICE_LOG_TEMPERATURE, _handle_temp)
-        hass.services.async_register(DOMAIN, SERVICE_LOG_MEDICATION, _handle_med)
+    
+        if not hass.services.has_service(DOMAIN, SERVICE_LOG_TEMPERATURE):
+            hass.services.async_register(DOMAIN, SERVICE_LOG_TEMPERATURE, _handle_temp)
+        hass.services.async_register(
+            DOMAIN, SERVICE_LOG_MEDICATION, _handle_med, schema=med_schema
+        )
 
     return True
 
