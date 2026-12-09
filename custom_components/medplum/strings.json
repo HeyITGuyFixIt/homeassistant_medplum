@@ -35,8 +35,22 @@
             "invalid_auth": "Authentication failed: check the client ID and secret."
         },
         "abort": {
-            "already_configured": "This Medplum server is already configured."
-        }
+            "already_configured": "This Medplum server is already configured.",
+            "reconfigure_successful": "Reconfiguration was successful."
+        },
+        "reconfigure": {
+            "title": "Reconfigure Medplum connection",
+            "description": "Update the API server URL or the client credentials. Patients, medications, and settings are preserved.",
+            "data": {
+                "base_url": "Base URL",
+                "client_id": "Client ID",
+                "client_secret": "Client secret"
+            },
+            "data_description": {
+                "base_url": "The API server host — not the web app",
+                "client_secret": "The stored secret is pre-filled; change it only to rotate credentials"
+            }
+        },
     },
     "options": {
         "step": {
