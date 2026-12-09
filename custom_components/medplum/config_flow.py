@@ -605,6 +605,8 @@ class MedplumOptionsFlowHandler(OptionsFlow):
     ) -> FlowResult:
         """Remove custom catalog entries; prunes patient assignments using them."""
         custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
+        if not custom:
+            return self.async_abort(reason="no_custom_medications")
         if user_input is not None:
             removed = set(user_input.get("keys", []))
             custom = [c for c in custom if c[CAT_KEY] not in removed]
