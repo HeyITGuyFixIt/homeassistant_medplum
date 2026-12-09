@@ -48,7 +48,7 @@ class FeverBinarySensor(MedplumPatientSensor, BinarySensorEntity):
 
     @property
     def name(self) -> str:
-        return f"{self._patient_conf.get('name')} fever"
+        return f"fever"
 
     @property
     def is_on(self) -> bool | None:
