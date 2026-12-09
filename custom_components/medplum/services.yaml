@@ -26,7 +26,7 @@ log_temperature:
           mode: box
     unit:
       name: Unit
-      description: Unit of the temperature value (default: Celsius)
+      description: "Unit of the temperature value (default: Celsius)"
       required: false
       default: "celsius"
       selector:
@@ -38,7 +38,7 @@ log_temperature:
               value: "fahrenheit"
     effective_datetime:
       name: Taken at
-      description: When the reading was taken (leave blank for now)
+      description: "When the reading was taken (leave blank for now)"
       required: false
       selector:
         datetime: {}
