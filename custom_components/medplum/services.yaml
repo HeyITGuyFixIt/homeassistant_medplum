@@ -7,7 +7,7 @@ log_temperature:
     Records a body temperature reading as a FHIR Observation on the Medplum
     server for a connected patient, then refreshes affected entities.
   fields:
-    patient_id:
+    device:
       name: Patient
       description: The patient (family member) to log for
       required: true
@@ -17,9 +17,8 @@ log_temperature:
             - integration: medplum
     temperature:
       name: Temperature
-      description: Body temperature
+      description: The measured temperature, in the unit selected below
       required: true
-      example: 38.2
       selector:
         number:
           min: 30
@@ -56,7 +55,7 @@ log_medication:
     to the 24-hour dose cap and minimum spacing guardrails. Refused calls
     raise an error describing the violated rule; set force to override.
   fields:
-    patient_id:
+    device:
       name: Patient
       description: The patient (family member) to log for
       required: true
