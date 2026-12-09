@@ -206,6 +206,25 @@ async def log_medication_internal(
             f"Medication '{med_conf.get(CAT_DISPLAY)}' has no verified RxNorm code"
         )
 
+    unit_map = {"ml": ("mL", "mL"), "mg": ("mg", "mg")}
+    if dose_value is not None:
+        unit = (dose_unit or "ml").lower()
+        label = {"ml": "mL", "mg": "mg", "tab": "tablet(s)"}[unit]
+        dose_text = f"{dose_value:g} {label}"
+        if unit in unit_map:
+            ucum_code = unit_map[unit][0]
+            dose_qty = {
+                "value": dose_value,
+                "unit": ucum_code,
+                "system": UCUM_SYSTEM,
+                "code": ucum_code,
+            }
+        else:  # tablets are counts, not UCUM quantities
+            dose_qty = {"value": dose_value}
+    else:
+        dose_text = med_conf.get("dose_text") or med_conf.get(CAT_DOSE_TEXT) or "1 dose"
+        dose_qty = _parse_dose_quantity(dose_text)
+    
     runtime = _runtime_for_patient(hass, patient_id)
     client: MedplumClient = runtime["client"]
 
@@ -244,7 +263,10 @@ async def log_medication_internal(
                         "display": med_conf.get(CAT_DISPLAY)}]
         },
         "effectiveDateTime": when.isoformat(),
-        "dosage": {"text": med_conf.get(CAT_DOSE_TEXT) or "1 dose"},
+        "dosage": {
+            "text": dose_text,
+            "dose": dose_qty,
+        },
     }
     try:
         created = await client.async_create("MedicationAdministration", administration)
@@ -291,8 +313,15 @@ async def async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) ->
         )
 
     when = parse_effective(call.data.get(ATTR_EFFECTIVE_DATETIME))
+    
+    dose_value = call.data.get("dose_value")
+    dose_unit = call.data.get("dose_unit")
+    
     await log_medication_internal(
-        hass, patient_conf, med_conf, when, bool(call.data.get(ATTR_FORCE, False))
+        hass, patient_conf, med_conf, when,
+        bool(call.data.get(ATTR_FORCE, False)),
+        float(dose_value) if dose_value is not None else None,
+        dose_unit,
     )
 
 
