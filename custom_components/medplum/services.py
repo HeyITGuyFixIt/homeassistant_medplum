@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_converter import TemperatureConverter
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     ATTR_DEVICE_ID,
