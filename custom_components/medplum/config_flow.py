@@ -617,6 +617,19 @@ class MedplumOptionsFlowHandler(config_entries.OptionsFlow):
                             CONF_EPISODE_GAP_H, DEFAULT_EPISODE_GAP_H
                         ),
                     ): float,
+                    vol.Optional(
+                        CONF_TEMP_UNIT,
+                        default=entry.data.get(CONF_TEMP_UNIT, TEMP_UNIT_SYSTEM),
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value=TEMP_UNIT_SYSTEM, label="System default"),
+                                selector.SelectOptionDict(value="°C", label="Celsius (°C)"),
+                                selector.SelectOptionDict(value="°F", label="Fahrenheit (°F)"),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
                 }
             ),
         )
