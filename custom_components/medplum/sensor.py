@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from datetime import timedelta
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -258,6 +259,40 @@ class HoursSinceDoseSensor(MedplumPatientSensor):
         return round(
             (dt_util.utcnow() - doses[-1].when).total_seconds() / 3600.0, 1
         )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        from homeassistant.util import dt as dt_util
+
+        data = self._coordinator.patient_data(self._pid) or {}
+        doses = data.get("doses_7d", {}).get(self._med["key"], [])
+        spacing = float(self._med.get("min_spacing_h", 4))
+        cap = int(self._med.get("max_doses_24h", 5))
+        count_24h = len(data.get("doses_24h", {}).get(self._med["key"], []))
+
+        attrs: dict[str, Any] = {
+            "medication": self._med["display"],
+            "min_spacing_h": spacing,
+            "max_doses_24h": cap,
+            "doses_24h": count_24h,
+            "doses_remaining_24h": max(cap - count_24h, 0),
+        }
+
+        if doses:
+            elapsed_h = (dt_util.utcnow() - doses[-1].when).total_seconds() / 3600.0
+            attrs["last_dose"] = doses[-1].when.isoformat()
+            attrs["hours_since_last_dose"] = round(elapsed_h, 1)
+            remaining = spacing - elapsed_h
+            attrs["hours_until_next_dose_allowed"] = round(max(remaining, 0.0), 1)
+            attrs["spacing_met"] = elapsed_h >= spacing
+            attrs["next_dose_eligible_at"] = (
+                doses[-1].when + timedelta(hours=spacing)
+            ).isoformat()
+        else:
+            attrs["hours_until_next_dose_allowed"] = 0.0
+            attrs["spacing_met"] = True
+
+        return attrs
 
 
 class EpisodeLedgerSensor(MedplumPatientSensor):
