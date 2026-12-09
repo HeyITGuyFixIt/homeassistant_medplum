@@ -1,11 +1,9 @@
-# =============================================================================
-# FILE: custom_components/medplum/services.yaml
-# =============================================================================
 log_temperature:
   name: Log temperature
   description: >-
-    Records a body temperature reading as a FHIR Observation on the Medplum
-    server for a connected patient, then refreshes affected entities.
+    Record a temperature reading to Medplum as a coded FHIR Observation.
+    Stored canonically in Celsius; the unit selected here is only the
+    interpretation of the value you provide.
   fields:
     device:
       name: Patient
@@ -39,21 +37,17 @@ log_temperature:
             - label: "Fahrenheit (°F)"
               value: "fahrenheit"
     effective_datetime:
-      name: Timestamp
-      description: >-
-        Optional. Effective time of the reading (RFC 3339 with timezone).
-        Defaults to now. Example: 2026-12-08T02:30:00-05:00
+      name: Taken at
+      description: When the reading was taken (leave blank for now)
       required: false
-      example: "2026-12-08T02:30:00-05:00"
       selector:
-        text:
+        datetime: {}
 
 log_medication:
-  name: Log medication administration
+  name: Log medication
   description: >-
-    Records a FHIR MedicationAdministration for a connected patient, subject
-    to the 24-hour dose cap and minimum spacing guardrails. Refused calls
-    raise an error describing the violated rule; set force to override.
+    Record a medication dose to Medplum as a FHIR MedicationAdministration.
+    Enforces the patient's 24h dose cap and minimum spacing unless overridden.
   fields:
     device:
       name: Patient
@@ -63,30 +57,23 @@ log_medication:
         device:
           filter:
             - integration: medplum
-    medication:
+    medication_key:
       name: Medication
-      description: The catalog key of the medication (e.g. acetaminophen_susp).
+      description: Catalog key of the medication (must be assigned to this patient)
       required: true
       example: acetaminophen_susp
       selector:
-        text:
+        text: {}
     effective_datetime:
-      name: Timestamp
-      description: >-
-        Optional. Administration time (RFC 3339). Defaults to now. Used when
-        backfilling; future timestamps are accepted but excluded from 24h
-        guardrails only if older than 24h. Leave unset for real-time logging.
+      name: Given at
+      description: When the dose was given (leave blank for now)
       required: false
-      example: "2026-12-08T02:30:00-05:00"
       selector:
-        text:
+        datetime: {}
     force:
-      name: Override guardrails
-      description: >-
-        If true, write even when the 24h cap or spacing minimum would refuse.
-        The resource is still recorded with accurate timestamps.
+      name: Override guardrail
+      description: Log even when the 24h cap or spacing floor is exceeded
       required: false
       default: false
       selector:
-        boolean:
-
+        boolean: {}
