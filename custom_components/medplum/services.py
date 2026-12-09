@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.const import UnitOfTemperature
@@ -212,7 +212,7 @@ async def log_medication_internal(
     ]
 
     verdict = evaluate_guardrail(
-        [d for d in doses if d.when >= when - __import__("datetime").timedelta(hours=24)],
+        [d for d in doses if d.when >= when - timedelta(hours=24)],
         int(med_conf.get(CAT_MAX_DOSES_24H, 5)),
         float(med_conf.get(CAT_MIN_SPACING_H, 4)),
         when,
