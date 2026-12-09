@@ -1,175 +1,241 @@
-# =============================================================================
-# FILE: custom_components/medplum/models.py
-# =============================================================================
-"""Pure data model and fever episode computation.
+"""Pure data models and derivation logic. No Home Assistant imports.
 
-Deliberately contains no HA core imports (only dt_util) so the episode
-algorithm can be unit-tested standalone. All datetimes are timezone-aware.
-
-DEVIATION FROM BUILD SPEC section 7 (flagged deliberately, challenge it):
-The spec said "episode ends at the first non-fever reading". That rule
-orphans recrudescent fevers: an antipyretic suppresses temp below threshold,
-the episode closes, and a fever recurring 6 hours later technically does not
-"succeed >=gap hours of no fever readings" so it would never start a new
-episode. Implemented instead: an episode is a maximal run of fever readings
-where consecutive fever readings are < gap_hours apart. A sub-threshold
-reading after an antipyretic is treated as suppression, not resolution.
-The episode's end = its last fever reading; it stays "ongoing" until
-gap_hours pass with no further fever. This matches the clinical picture the
-ledger exists for. If you disagree, the change is one condition below.
+This module is deliberately dependency-free so the episode algorithm and
+guardrail math can be unit-tested standalone.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
+from typing import Any
 
-from homeassistant.util import dt as dt_util
+from .const import (
+    ATTR_MEDICATIONS,
+    CONF_EPISODE_GAP_H,
+    CONF_FEVER_THRESHOLD,
+    DEFAULT_EPISODE_GAP_H,
+    DEFAULT_FEVER_THRESHOLD,
+)
+
+MAX_TEMPS_KEPT = 500  # per patient, newest first, from the poll
 
 
-def parse_instant(value: str | None) -> datetime | None:
-    """Parse an FHIR instant/effectiveDateTime into an aware datetime."""
-    if not value:
+def parse_instant(value: Any) -> datetime | None:
+    """Parse an ISO-8601 datetime from FHIR; None on missing/unparseable.
+
+    FHIR instants are RFC 3339 with offsets (2026-12-08T21:14:00-05:00).
+    Naive values are rejected (assume UTC would silently skew fevers).
+    """
+    if not isinstance(value, str) or not value:
         return None
-    parsed = dt_util.parse_datetime(value)
-    if parsed is None:
-        try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
+    text = value.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt
 
 
-@dataclass(slots=True)
-class TempReading:
-    """One body-temperature Observation."""
-
-    when: datetime
-    value: float
-
-
-@dataclass(slots=True)
-class MedDose:
-    """One MedicationAdministration, already mapped to a catalog key."""
-
-    when: datetime
-
-
+# ----------------------------------------------------------------------
+# Temperature series
+# ----------------------------------------------------------------------
 @dataclass
-class PatientData:
-    """Polled state for one connected patient."""
+class TempReading:
+    when: datetime
+    value_c: float
+    observation_id: str | None = None
 
-    patient_id: str
-    name: str
-    readings: list[TempReading] = field(default_factory=list)  # ascending
-    doses: dict[str, list[MedDose]] = field(default_factory=dict)  # med key -> newest first
 
-    # ------------------------------------------------------------- snapshots --
-    @property
-    def last_temp(self) -> float | None:
-        return self.readings[-1].value if self.readings else None
+def parse_temperature_observations(resources: list[dict[str, Any]]) -> list[TempReading]:
+    """Extract (when, value_c) from polled Observation resources.
 
-    @property
-    def last_temp_when(self) -> datetime | None:
-        return self.readings[-1].when if self.readings else None
-
-    def max_temp_since(self, since: datetime) -> float | None:
-        values = [r.value for r in self.readings if r.when >= since]
-        return max(values) if values else None
-
-    def dose_count_since(self, med_key: str, since: datetime) -> int:
-        return sum(1 for d in self.doses.get(med_key, []) if d.when >= since)
-
-    def hours_since_last_dose(self, med_key: str, now: datetime) -> float | None:
-        doses = self.doses.get(med_key)
-        if not doses:
-            return None
-        latest = max(d.when for d in doses)
-        return (now - latest).total_seconds() / 3600.0
-
-    # ---------------------------------------------------------------- ledger --
-    def episode_ledger(
-        self,
-        threshold_c: float,
-        gap_hours: float,
-        now: datetime,
-        max_episodes: int = 20,
-    ) -> list[dict]:
-        """Derived fever episodes, most recent first.
-
-        See module docstring for the episode-definition deviation from the
-        build spec. Return shape per episode:
-          start (iso), end (iso), ongoing (bool), duration_h, peak_c,
-          doses {med_key: count within episode},
-          time_to_drop_min (list, minutes from each dose until a reading
-          >=0.5 degC below the pre-dose baseline; null if never observed).
-        """
-        rs = sorted(self.readings, key=lambda r: r.when)
-        gap_seconds = gap_hours * 3600.0
-        episodes: list[dict] = []
-        current: dict | None = None
-        last_fever_when: datetime | None = None
-
-        for r in rs:
-            if r.value < threshold_c:
-                continue
-            need_new = current is None or (
-                r.when - last_fever_when
-            ).total_seconds() >= gap_seconds
-            if need_new:
-                current = {
-                    "start": r.when,
-                    "end": r.when,
-                    "peak": r.value,
-                    "readings": [r],
-                }
-                episodes.append(current)
-            else:
-                current["end"] = r.when
-                current["peak"] = max(current["peak"], r.value)
-                current["readings"].append(r)
-            last_fever_when = r.when
-
-        out: list[dict] = []
-        for ep in reversed(episodes[-max_episodes:]):
-            ongoing = (now - ep["end"]) < timedelta(seconds=gap_seconds)
-            window_end = now if ongoing else ep["end"]
-            doses_summary: dict[str, int] = {}
-            drops: list[float | None] = []
-            for key, dose_list in self.doses.items():
-                in_episode = [d for d in dose_list if ep["start"] <= d.when <= window_end]
-                if in_episode:
-                    doses_summary[key] = len(in_episode)
-                    drops.extend(
-                        _minutes_to_drop(d, ep["readings"]) for d in in_episode
-                    )
-            out.append(
-                {
-                    "start": ep["start"].isoformat(),
-                    "end": ep["end"].isoformat(),
-                    "ongoing": ongoing,
-                    "duration_h": round(
-                        (ep["end"] - ep["start"]).total_seconds() / 3600.0, 2
-                    ),
-                    "peak_c": round(ep["peak"], 1),
-                    "doses": doses_summary,
-                    "time_to_drop_min": drops,
-                }
+    Tolerates quoted numbers (the historical stringification bug class):
+    float() accepts both "38.2" and 38.2, and we skip anything unparseable
+    rather than corrupting the series.
+    """
+    readings: list[TempReading] = []
+    for obs in resources:
+        when = parse_instant(obs.get("effectiveDateTime"))
+        if when is None:
+            continue
+        value = (obs.get("valueQuantity") or {}).get("value")
+        if value is None:
+            continue
+        try:
+            readings.append(
+                TempReading(float(value), obs.get("id"))
             )
-        return out
+        except (TypeError, ValueError):
+            continue
+    readings.sort(key=lambda r: r.when)
+    return readings
 
 
-def _minutes_to_drop(dose: MedDose, readings: list[TempReading]) -> float | None:
-    """Minutes from a dose until a reading >=0.5 degC below the pre-dose level."""
-    prior = [r for r in readings if r.when <= dose.when]
-    after = [r for r in readings if r.when > dose.when]
-    baseline = prior[-1].value if prior else (after[0].value if after else None)
-    if baseline is None:
+# ----------------------------------------------------------------------
+# Fever episodes
+# ----------------------------------------------------------------------
+@dataclass
+class FeverEpisode:
+    start: datetime
+    end: datetime  # last fever reading in the run (NOT defervescence time)
+    peak_c: float
+    reading_count: int
+
+    @property
+    def duration_h(self) -> float:
+        return (self.end - self.start).total_seconds() / 3600.0
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "peak_c": round(self.peak_c, 2),
+            "duration_h": round(self.duration_h, 1),
+            "readings": self.reading_count,
+        }
+
+
+def derive_episodes(
+    readings: list[TempReading],
+    threshold_c: float,
+    gap_h: float,
+) -> list[FeverEpisode]:
+    """Episodes are maximal runs of fever readings, each less than
+    `gap_h` apart.
+
+    DEVIATION FROM ORIGINAL SPEC, deliberately: "episode ends at the first
+    non-fever reading" is wrong for antipyretic-masked recrudescence — a
+    fever suppressed by Tylenol would look like resolution. A dip below
+    threshold inside a run does NOT close the episode; only a gap larger
+    than `gap_h` without any fever reading closes it. Change the one
+    condition below (fever-only runs) if you disagree.
+    """
+    if not readings:
+        return []
+    gap = timedelta(hours=gap_h)
+    episodes: list[FeverEpisode] = []
+    current: list[TempReading] = []
+    last_fever: datetime | None = None
+
+    for r in readings:
+        is_fever = r.value_c >= threshold_c
+        if is_fever:
+            if last_fever is not None and (r.when - last_fever) > gap:
+                episodes.append(_finish_run(current))
+                current = []
+            current.append(r)
+            last_fever = r.when
+        # non-fever readings neither open nor close episodes
+
+    if current:
+        episodes.append(_finish_run(current))
+    return [e for e in episodes if e]
+
+
+def _finish_run(run: list[TempReading]) -> FeverEpisode | None:
+    if not run:
         return None
-    target = baseline - 0.5
-    for r in after:
-        if r.value <= target:
-            return round((r.when - dose.when).total_seconds() / 60.0, 1)
-    return None  # no qualifying drop observed within the episode window
+    return FeverEpisode(
+        start=run[0].when,
+        end=run[-1].when,
+        peak_c=max(r.value_c for r in run),
+        reading_count=len(run),
+    )
 
+
+# ----------------------------------------------------------------------
+# Medication administrations
+# ----------------------------------------------------------------------
+@dataclass
+class DoseRecord:
+    when: datetime
+    rxnorm: str
+    administration_id: str | None = None
+
+
+def parse_administrations(
+    resources: list[dict[str, Any]],
+    rxnorm_by_display: dict[str, str] | None = None,
+) -> list[DoseRecord]:
+    """Extract doses from polled MedicationAdministration resources."""
+    doses: list[DoseRecord] = []
+    for adm in resources:
+        when = parse_instant(adm.get("effectiveDateTime"))
+        if when is None:
+            continue
+        code = _rxnorm_of(adm)
+        if code is None:
+            continue
+        doses.append(DoseRecord(when, code, adm.get("id")))
+    doses.sort(key=lambda d: d.when)
+    return doses
+
+
+def _rxnorm_of(administration: dict[str, Any]) -> str | None:
+    concept = administration.get("medicationCodeableConcept") or {}
+    for coding in concept.get("coding") or []:
+        if "rxnorm" in str(coding.get("system", "")):
+            return str(coding.get("code"))
+    return None
+
+
+def doses_in_window(
+    doses: list[DoseRecord], rxnorm: str, now: datetime, hours: float
+) -> list[DoseRecord]:
+    """Doses of one drug within the trailing window (already sorted)."""
+    cutoff = now - timedelta(hours=hours)
+    return [d for d in doses if d.rxnorm == rxnorm and d.when >= cutoff]
+
+
+def hours_since_last(doses: list[DoseRecord], rxnorm: str, now: datetime) -> float | None:
+    """Hours since the most recent dose of one drug; None if never."""
+    last = [d for d in doses if d.rxnorm == rxnorm]
+    if not last:
+        return None
+    return (now - last[-1].when).total_seconds() / 3600.0
+
+
+# ----------------------------------------------------------------------
+# Guardrail verdict (shared by service handler and pre-write checks)
+# ----------------------------------------------------------------------
+@dataclass
+class GuardrailVerdict:
+    allowed: bool
+    reason: str = ""
+
+    @property
+    def refusal(self) -> str | None:
+        return None if self.allowed else self.reason
+
+
+def evaluate_guardrail(
+    doses_24h: list[DoseRecord],
+    max_doses_24h: int,
+    min_spacing_h: float,
+    new_when: datetime,
+) -> GuardrailVerdict:
+    """Cap check against the trailing 24h; spacing check against the most
+    recent prior dose. Backdated doses count the window ending at THEIR
+    time, not now — backfilling this morning's doses can't blow a cap that
+    would have been legal when given.
+    """
+    window_end = max(new_when, doses_24h[-1].when if doses_24h else new_when)
+    window = [d for d in doses_24h if d.when <= new_when]
+    if len(window) >= max_doses_24h:
+        return GuardrailVerdict(
+            False,
+            f"24h dose cap reached ({len(window)}/{max_doses_24h}) — "
+            f"use force to override",
+        )
+    prior = [d for d in window if d.when < new_when]
+    if prior:
+        spacing = (new_when - prior[-1].when).total_seconds() / 3600.0
+        if spacing < min_spacing_h:
+            return GuardrailVerdict(
+                False,
+                f"Too soon: {spacing:.1f}h since last dose "
+                f"(minimum {min_spacing_h}h) — use force to override",
+            )
+    return GuardrailVerdict(True)
