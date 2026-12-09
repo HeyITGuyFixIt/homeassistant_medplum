@@ -12,11 +12,13 @@
             },
             "patients": {
                 "title": "Select patients",
-                "description": "Found {count} patients in this Medplum project. Connect only the ones you want to track — deselected patients keep their data on the server untouched."
+                "description": "Found {count} patients in this Medplum project. Connect only the ones you want to track — deselected patients keep their data on the server untouched.",
+                "fields": { "patients": { "name": "Patients to connect" } }
             },
             "patient": {
                 "title": "Configure {patient_name}",
-                "description": "Born {patient_dob} — patient {index} of {total}. Choose which catalog medications this patient takes."
+                "description": "Born {patient_dob} — patient {index} of {total}. Choose which catalog medications this patient takes.",
+                "fields": { "medications": { "name": "Medications this patient takes" } }
             }
         },
         "error": {
@@ -30,11 +32,18 @@
     "options": {
         "step": {
             "menu": {
-                "title": "Medplum options"
+                "title": "Medplum options",
+                "fields": {
+                    "next_action": {
+                        "name": "What would you like to configure?",
+                        "description": "Choose an option to continue, or Done to close."
+                    }
+                }
             },
             "rediscover": {
                 "title": "Discover patients",
-                "description": "{count} patients found; {connected} currently connected. Deselecting removes entities but never deletes server data."
+                "description": "{count} patients found; {connected} currently connected. Deselecting removes entities but never deletes server data.",
+                "fields": { "patients": { "name": "Patients to connect" } }
             },
             "assign_new": {
                 "title": "Configure {patient_name}",
@@ -42,12 +51,33 @@
             },
             "edit_patient": {
                 "title": "Edit patient",
-                "description": "Update assigned medications and the linked Home Assistant user for {patient_name}."
+                "description": "Choose the connected patient to edit.",
+                "fields": { "pid": { "name": "Patient" } }
             },
-            "manage_medications": { "title": "Medication catalog" },
+            "edit_detail": {
+                "title": "Edit {patient_name}",
+                "description": "Update assigned medications and the linked Home Assistant user.",
+                "fields": {
+                    "medications": { "name": "Medications" },
+                    "user_id": { "name": "Linked user" }
+                }
+            },
+            "manage_medications": {
+                "title": "Medication catalog",
+                "fields": {
+                    "catalog_action": { "name": "What would you like to do?" }
+                }
+            },
             "add_medication": {
                 "title": "Add a custom medication",
-                "description": "The RxCUI must be verified — look it up on RxNav (rxnav.nlm.nih.gov) by the NDC printed on the bottle, or by drug name. Never guess a code."
+                "description": "The RxCUI must be verified — look it up on RxNav (rxnav.nlm.nih.gov) by the NDC printed on the bottle, or by drug name. Never guess a code.",
+                "fields": {
+                    "display": { "name": "Display name", "description": "How your family refers to it, e.g. 'DG Health Ibuprofen 200 mg tablet'" },
+                    "rxnorm": { "name": "RxCUI", "description": "Verified RxNorm code — look it up on RxNav first" },
+                    "dose_text": { "name": "Dose text", "description": "Human-readable dose, e.g. '1 tablet' or '7.5 mL'" },
+                    "max_doses_24h": { "name": "Max doses per 24h" },
+                    "min_spacing_h": { "name": "Minimum spacing (hours)" }
+                }
             },
             "remove_medication": {
                 "title": "Remove custom medications",
@@ -61,7 +91,12 @@
             },
             "settings": {
                 "title": "Settings",
-                "description": "Fever threshold is in °C (38.0 = 100.4 °F)."
+                "description": "Fever threshold is in °C (38.0 = 100.4 °F).",
+                "fields": {
+                    "fever_threshold": { "name": "Fever threshold (°C)" },
+                    "episode_gap_hours": { "name": "Episode gap (hours)" },
+                    "temperature_unit": { "name": "Temperature unit" }
+                }
             }
         },
         "abort": {
