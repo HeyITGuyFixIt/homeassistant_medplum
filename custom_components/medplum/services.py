@@ -23,6 +23,9 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
+from homeassistant.helpers import device_registry as dr from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.util.unit_converter import TemperatureConverter
+from homeassistant.const import UnitOfTemperature
 
 from .api import MedplumError
 from .const import (
@@ -73,6 +76,15 @@ LOG_MED_SCHEMA = vol.Schema(
     }
 )
 
+def _resolve_patient_id(hass: HomeAssistant, device_id: str) -> str:
+    """Resolve a Medplum patient device to its FHIR Patient ID."""
+    device = dr.async_get(hass).async_get(device_id)
+    if device is None:
+        raise ServiceValidationError("Unknown device selected")
+    for domain, ident in device.identifiers:
+        if domain == DOMAIN:
+            return ident
+    raise ServiceValidationError("Selected device is not a Medplum patient")
 
 def _find_patient(
     hass: HomeAssistant, patient_id: str
@@ -104,8 +116,25 @@ def _resolve_effective(call: ServiceCall) -> str:
 
 
 async def _async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -> None:
-    patient_id = call.data["patient_id"]
+    patient_id = _resolve_patient_id(hass, call.data["device"])
     _entry, coordinator, _patient = _find_patient(hass, patient_id)
+    raw = float(call.data["temperature"])
+    unit = call.data.get("unit", "celsius")
+
+    if unit == "celsius":
+        if not 30.0 <= raw <= 45.0:
+            raise ServiceValidationError(
+                f"{raw} is implausible for °C (expected 30–45) — check the unit field"
+            )
+        value_c = raw
+    else:  # fahrenheit
+        if not 86.0 <= raw <= 113.0:
+            raise ServiceValidationError(
+                f"{raw} is implausible for °F (expected 86–113) — check the unit field"
+            )
+        value_c = TemperatureConverter.convert(
+            raw, UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.CELSIUS
+        )
     observation = {
         "resourceType": "Observation",
         "status": "final",
@@ -124,7 +153,7 @@ async def _async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) 
         "subject": {"reference": f"Patient/{patient_id}"},
         "effectiveDateTime": _resolve_effective(call),
         "valueQuantity": {
-            "value": float(call.data["temperature"]),  # JSON number, not string
+            "value": float(value_c),  # JSON number, not string
             "unit": "degC",
             "system": UCUM_SYSTEM,
             "code": UCUM_CELSIUS,
@@ -135,9 +164,9 @@ async def _async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) 
     except MedplumError as err:
         raise HomeAssistantError(f"Medplum rejected the observation: {err}") from err
     _LOGGER.info(
-        "Logged temperature %s C for patient %s", call.data["temperature"], patient_id
+        "Logged temperature %s C for patient %s", value_c, patient_id
     )
-    _notify(hass, "Temperature", f"{call.data['temperature']} °C", created)
+    _notify(hass, "Temperature", f"{value_c} °C", created)
     await coordinator.async_request_refresh()
 
 
