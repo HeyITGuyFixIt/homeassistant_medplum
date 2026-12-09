@@ -64,8 +64,14 @@ def parse_temperature_observations(resources: list[dict[str, Any]]) -> list[Temp
                 value,
             )
             continue
-        readings.append(TempReading(value_f, obs.get("id")))
-    readings.sort(key=lambda r: r.when)
+        readings.append(
+            TempReading(
+                when=when,
+                value_c=value_f,
+                observation_id=obs.get("id"),
+            )
+        )
+        readings.sort(key=lambda r: r.when)
     return readings
 
 
