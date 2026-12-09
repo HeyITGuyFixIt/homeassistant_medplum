@@ -152,10 +152,30 @@ class TemperatureSensor(MedplumPatientSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self._coordinator.patient_data(self._pid) or {}
         latest = data.get("latest")
+        readings = data.get("readings") or []
+
+        # Compact per-reading history: newest last, capped to keep the
+        # state machine record lean (HA records full attributes on every
+        # state change — size matters here).
+        history = [
+            {
+                "measured_at": r.when.isoformat(),
+                f"temp_{self.native_unit_of_measurement}": round(
+                    TemperatureConverter.convert(
+                        r.value_c, UnitOfTemperature.CELSIUS,
+                        self.native_unit_of_measurement,
+                    )
+                    , 2
+                ),
+                "temp_c": round(r.value_c, 2),
+            }
+            for r in readings[-50:]
+        ]
         return {
             "measured_at": latest.when.isoformat() if latest else None,
             "observation_id": latest.observation_id if latest else None,
             "value_c": round(latest.value_c, 2) if latest else None,
+            "reading_history": history,
         }
 
 
