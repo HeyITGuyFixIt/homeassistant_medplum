@@ -14,7 +14,7 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util.unit_converter import TemperatureConverter
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     ATTR_MEDICATIONS,
