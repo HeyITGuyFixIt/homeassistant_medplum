@@ -117,7 +117,7 @@ class TemperatureSensor(MedplumPatientSensor):
 
     @property
     def name(self) -> str:
-        return f"temperature"
+        return f"Temperature"
     
     @property
     def unique_id(self) -> str:
@@ -225,7 +225,7 @@ class HoursSinceDoseSensor(MedplumPatientSensor):
 
     @property
     def name(self) -> str:
-        return f"hours since {self._med['display']}"
+        return f"Hours since {self._med['display']}"
 
     @property
     def native_value(self) -> float | None:
@@ -261,7 +261,7 @@ class EpisodeLedgerSensor(MedplumPatientSensor):
 
     @property
     def name(self) -> str:
-        return f"fever episodes"
+        return f"Fever episodes"
 
     @property
     def native_value(self) -> int | None:
