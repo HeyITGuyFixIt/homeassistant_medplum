@@ -42,7 +42,7 @@
             },
             "edit_patient": {
                 "title": "Edit patient",
-                "description": "Update assigned medications and the linked Home Assistant user for  {patient_name}."
+                "description": "Update assigned medications and the linked Home Assistant user for {patient_name}."
             },
             "manage_medications": { "title": "Medication catalog" },
             "add_medication": {
@@ -51,12 +51,21 @@
             },
             "remove_medication": {
                 "title": "Remove custom medications",
-                "description": "Removing an entry also removes it from every patient's assignment list."
+                "description": "Removing an entry also removes it from every patient's assignment list.",
+                "fields": {
+                    "keys": {
+                        "name": "Medications to remove",
+                        "description": "Select the custom entries to remove. This also removes them from every patient's assignment list."
+                    }
+                }
             },
             "settings": {
                 "title": "Settings",
                 "description": "Fever threshold is in °C (38.0 = 100.4 °F)."
             }
+        },
+        "abort": {
+            "no_custom_medications": "No custom medications to remove. Built-in catalog medications ship with the integration and are managed by its updates."
         },
         "error": {
             "cannot_connect": "Failed to reach Medplum.",
