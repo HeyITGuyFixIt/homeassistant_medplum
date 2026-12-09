@@ -58,7 +58,7 @@ class MedicationLogButton(ButtonEntity):
         self._med = med
         pid = patient_conf["id"]
         self._attr_unique_id = f"{pid}_log_{med['key']}"
-        self._attr_translation_key = "log_dose"
+        self._attr_name = f"Log {med[CAT_DISPLAY]}"
         self.entity_id = (
             f"button.{self._slug(patient_conf.get('name', pid))}_"
             f"log_{self._slug(med['key'])}"
@@ -79,10 +79,6 @@ class MedicationLogButton(ButtonEntity):
     @property
     def device_info(self):
         return {"identifiers": {(DOMAIN, self._patient_conf["id"])}}
-
-    @property
-    def name_prefix(self):  # display name
-        return f"Log {self._med[CAT_DISPLAY]}"
 
     async def async_press(self) -> None:
         from homeassistant.util import dt as dt_util
