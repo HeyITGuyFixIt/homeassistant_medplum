@@ -47,16 +47,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     if not hass.services.has_service(DOMAIN, SERVICE_LOG_TEMPERATURE):
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_LOG_TEMPERATURE,
-            lambda call: svc.async_handle_log_temperature(hass, call),
-        )
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_LOG_MEDICATION,
-            lambda call: svc.async_handle_log_medication(hass, call),
-        )
+        async def _handle_temp(call):
+            try:
+                await svc.async_handle_log_temperature(hass, call)
+            except Exception:
+                _LOGGER.exception("log_temperature failed")
+                raise
+
+        async def _handle_med(call):
+            try:
+                await svc.async_handle_log_medication(hass, call)
+                raise
+            except Exception:
+                _LOGGER.exception("log_medication failed")
+                raise
+
+        hass.services.async_register(DOMAIN, SERVICE_LOG_TEMPERATURE, _handle_temp)
+        hass.services.async_register(DOMAIN, SERVICE_LOG_MEDICATION, _handle_med)
 
     return True
 
