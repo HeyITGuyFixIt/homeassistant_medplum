@@ -316,10 +316,15 @@ async def async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) ->
     
     dose_value = call.data.get("dose_value")
     dose_unit = call.data.get("dose_unit")
+
+    force_raw = call.data.get(ATTR_FORCE)
+    force = force_raw is True or (
+        isinstance(force_raw, str) and force_raw.lower() == "yes"
+    )
     
     await log_medication_internal(
         hass, patient_conf, med_conf, when,
-        bool(call.data.get(ATTR_FORCE, False)),
+        force,
         float(dose_value) if dose_value is not None else None,
         dose_unit,
     )
