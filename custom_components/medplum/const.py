@@ -22,6 +22,9 @@ CONF_FEVER_THRESHOLD = "fever_threshold"   # degC, default below
 CONF_SCAN_INTERVAL = "scan_interval"       # seconds
 CONF_EPISODE_GAP_H = "episode_gap_hours"
 
+CONF_TEMP_UNIT = "temperature_unit"
+TEMP_UNIT_SYSTEM = "system"          # follow hass.config.units.temperature_unit
+
 ATTR_PATIENT_NAME = "name"
 ATTR_USER_ID = "user_id"
 ATTR_MEDICATIONS = "medications"
