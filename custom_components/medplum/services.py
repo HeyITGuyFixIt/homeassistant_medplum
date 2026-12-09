@@ -1,304 +1,301 @@
-# =============================================================================
-# FILE: custom_components/medplum/services.py
-# =============================================================================
-"""Service handlers: the write path.
-
-Guardrail design (log_medication): evaluated with a LIVE server query, not
-coordinator state — a stale 5-minute-old poll could let a 6th dose slip
-through. Cost is one extra query per log call; cheap for this frequency.
-Backfilled doses (explicit effective_datetime in the past) are written as-is
-and are picked up by the next poll; the guardrail at call time does not
-include the not-yet-written resource (documented simplification).
-"""
+"""Service handlers: the write path into Medplum."""
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime
 from typing import Any
 
-import voluptuous as vol
-from homeassistant.components.logbook import async_log_entry
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv
-from homeassistant.util import dt as dt_util
-from homeassistant.helpers import device_registry as dr from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.util.unit_converter import TemperatureConverter
 from homeassistant.const import UnitOfTemperature
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_converter import TemperatureConverter
+import homeassistant.util.dt as dt_util_ns  # noqa: F401 — kept for symmetry
 
-from .api import MedplumError
 from .const import (
-    ASSIGN_KEY,
-    ASSIGN_MAX_DOSES_24H,
-    ASSIGN_SPACING_H,
+    ATTR_DEVICE_ID,
+    ATTR_EFFECTIVE_DATETIME,
+    ATTR_FORCE,
     ATTR_MEDICATIONS,
-    CAT_DOSE_TEXT,
+    ATTR_MEDICATION_KEY,
+    ATTR_SOURCE_UNIT,
+    ATTR_SOURCE_VALUE,
+    ATTR_TEMPERATURE,
+    ATTR_UNIT,
     CAT_DISPLAY,
+    CAT_DOSE_TEXT,
+    CAT_KEY,
+    CAT_MAX_DOSES_24H,
+    CAT_MIN_SPACING_H,
     CAT_RXNORM,
+    CELSIUS_RANGE,
     CONF_PATIENTS,
     DOMAIN,
+    FAHRENHEIT_RANGE,
     LOINC_BODY_TEMP,
     LOINC_SYSTEM,
-    MED_PAGE_SIZE,
+    OBSERVATION_CATEGORY_SYSTEM,
     RXNORM_SYSTEM,
-    TEMP_MAX_C,
-    TEMP_MIN_C,
-    UCUM_CELSIUS,
+    SERVICE_LOG_MEDICATION,
+    SERVICE_LOG_TEMPERATURE,
     UCUM_SYSTEM,
-    VS_CATEGORY,
-    VS_CATEGORY_SYSTEM,
 )
-from .coordinator import MedplumCoordinator, effective_catalog_for_entry
-from .models import parse_instant
+from .exceptions_ext import ServiceValidationError  # re-export shim, see notes
+import voluptuous as vol
+
+from .api import MedplumClient, MedplumError
+from .models import (
+    DoseRecord,
+    evaluate_guardrail,
+    parse_administrations,
+    parse_instant,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-SERVICE_LOG_TEMPERATURE = "log_temperature"
-SERVICE_LOG_MEDICATION = "log_medication"
 
-LOG_TEMP_SCHEMA = vol.Schema(
-    {
-        vol.Required("patient_id"): cv.string,
-        vol.Required("temperature"): vol.All(
-            vol.Coerce(float), vol.Range(min=TEMP_MIN_C, max=TEMP_MAX_C)
-        ),
-        vol.Optional("effective_datetime"): cv.string,
-    }
-)
-
-LOG_MED_SCHEMA = vol.Schema(
-    {
-        vol.Required("patient_id"): cv.string,
-        vol.Required("medication"): cv.string,
-        vol.Optional("effective_datetime"): cv.string,
-        vol.Optional("force", default=False): cv.boolean,
-    }
-)
-
-def _resolve_patient_id(hass: HomeAssistant, device_id: str) -> str:
+# ----------------------------------------------------------------------
+# Resolution helpers
+# ----------------------------------------------------------------------
+def resolve_patient_id(hass: HomeAssistant, device_id: str) -> str:
     """Resolve a Medplum patient device to its FHIR Patient ID."""
     device = dr.async_get(hass).async_get(device_id)
     if device is None:
-        raise ServiceValidationError("Unknown device selected")
+        raise HomeAssistantError("Unknown device selected")
     for domain, ident in device.identifiers:
         if domain == DOMAIN:
             return ident
-    raise ServiceValidationError("Selected device is not a Medplum patient")
+    raise HomeAssistantError("Selected device is not a Medplum patient")
 
-def _find_patient(
-    hass: HomeAssistant, patient_id: str
-) -> tuple[ConfigEntry, MedplumCoordinator, dict[str, Any]]:
-    """Locate the loaded entry/coordinator that has this patient connected."""
+
+def find_patient_conf(hass: HomeAssistant, patient_id: str) -> dict[str, Any]:
+    """Locate the patient config + its owning entry across all Medplum entries."""
     for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is not ConfigEntryState.LOADED:
-            continue
-        for patient in entry.data.get(CONF_PATIENTS) or []:
-            if patient["id"] == patient_id:
-                return entry, entry.runtime_data, patient
+        for conf in entry.data.get(CONF_PATIENTS, []):
+            if conf["id"] == patient_id:
+                return conf
     raise HomeAssistantError(
-        f"Patient '{patient_id}' is not connected to any loaded Medplum entry. "
-        "Check integration options for the exact ID."
+        f"Patient {patient_id} is not connected in any Medplum entry"
     )
 
 
-def _resolve_effective(call: ServiceCall) -> str:
-    """RFC 3339 effective time from the call, defaulting to now."""
-    raw = call.data.get("effective_datetime")
-    if raw:
-        when = parse_instant(str(raw))
-        if when is None:
-            raise HomeAssistantError(
-                f"effective_datetime '{raw}' is not a valid RFC 3339 timestamp"
-            )
-        return dt_util.as_utc(when).isoformat()
-    return dt_util.utcnow().isoformat()
+def parse_effective(value: Any) -> datetime:
+    """Coerce the service's datetime field to an aware UTC datetime (now if absent)."""
+    if value is None:
+        return dt_util.utcnow()
+    if isinstance(value, datetime):
+        return dt_util.as_utc(value) if value.tzinfo is None else value
+    parsed = parse_instant(str(value))
+    if parsed is None:
+        raise HomeAssistantError(
+            "effective_datetime must be an ISO datetime with a timezone "
+            "(e.g. 2026-12-08T21:14:00-05:00)"
+        )
+    return parsed
 
 
-async def _async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -> None:
-    patient_id = _resolve_patient_id(hass, call.data["device"])
-    _entry, coordinator, _patient = _find_patient(hass, patient_id)
-    raw = float(call.data["temperature"])
-    unit = call.data.get("unit", "celsius")
+# ----------------------------------------------------------------------
+# Temperature
+# ----------------------------------------------------------------------
+async def async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Validate + convert, then write a coded FHIR Observation."""
+    patient_id = resolve_patient_id(hass, call.data[ATTR_DEVICE_ID])
+    patient_conf = find_patient_conf(hass, patient_id)
+
+    raw = float(call.data[ATTR_TEMPERATURE])
+    unit = str(call.data.get(ATTR_UNIT, "celsius")).lower()
+    if unit not in ("celsius", "fahrenheit"):
+        raise HomeAssistantError(f"Unknown unit '{unit}' — use celsius or fahrenheit")
 
     if unit == "celsius":
-        if not 30.0 <= raw <= 45.0:
-            raise ServiceValidationError(
-                f"{raw} is implausible for °C (expected 30–45) — check the unit field"
+        lo, hi = CELSIUS_RANGE
+        if not lo <= raw <= hi:
+            raise HomeAssistantError(
+                f"{raw} is implausible for °C (expected {lo:g}–{hi:g}) — check the unit field"
             )
         value_c = raw
-    else:  # fahrenheit
-        if not 86.0 <= raw <= 113.0:
-            raise ServiceValidationError(
-                f"{raw} is implausible for °F (expected 86–113) — check the unit field"
+    else:
+        lo, hi = FAHRENHEIT_RANGE
+        if not lo <= raw <= hi:
+            raise HomeAssistantError(
+                f"{raw} is implausible for °F (expected {lo:g}–{hi:g}) — check the unit field"
             )
         value_c = TemperatureConverter.convert(
             raw, UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.CELSIUS
         )
+
+    when = parse_effective(call.data.get(ATTR_EFFECTIVE_DATETIME))
+
     observation = {
         "resourceType": "Observation",
         "status": "final",
         "category": [
-            {"coding": [{"system": VS_CATEGORY_SYSTEM, "code": VS_CATEGORY}]}
+            {"coding": [{"system": OBSERVATION_CATEGORY_SYSTEM, "code": "vital-signs"}]}
         ],
-        "code": {
-            "coding": [
-                {
-                    "system": LOINC_SYSTEM,
-                    "code": LOINC_BODY_TEMP,
-                    "display": "Body temperature",
-                }
-            ]
-        },
+        "code": {"coding": [{"system": LOINC_SYSTEM, "code": LOINC_BODY_TEMP,
+                             "display": "Body temperature"}]},
         "subject": {"reference": f"Patient/{patient_id}"},
-        "effectiveDateTime": _resolve_effective(call),
+        "effectiveDateTime": when.isoformat(),
         "valueQuantity": {
-            "value": float(value_c),  # JSON number, not string
+            "value": round(value_c, 2),  # JSON number — never a string
             "unit": "degC",
             "system": UCUM_SYSTEM,
-            "code": UCUM_CELSIUS,
+            "code": "Cel",
         },
     }
+
+    runtime = _runtime_for_patient(hass, patient_id)
     try:
-        created = await coordinator.client.async_create_resource(observation)
+        created = await runtime["client"].async_create("Observation", observation)
     except MedplumError as err:
         raise HomeAssistantError(f"Medplum rejected the observation: {err}") from err
+
+    hass.bus.async_fire(
+        "medplum_temperature_logged",
+        {
+            "patient": patient_conf.get("name", patient_id),
+            "temperature": round(value_c, 2),
+            ATTR_SOURCE_VALUE: raw,
+            ATTR_SOURCE_UNIT: unit,
+            "observation_id": created.get("id"),
+        },
+    )
     _LOGGER.info(
-        "Logged temperature %s C for patient %s", value_c, patient_id
+        "Logged temperature for %s: %s°C (from %s %s)",
+        patient_conf.get("name"), round(value_c, 2), raw, unit,
     )
-    _notify(hass, "Temperature", f"{value_c} °C", created)
-    await coordinator.async_request_refresh()
+    if coordinator := runtime.get("coordinator"):
+        coordinator.async_request_refresh()
 
 
-async def _async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) -> None:
-    patient_id = call.data["patient_id"]
-    med_key = call.data["medication"]
-    force = call.data.get("force", False)
-    entry, coordinator, patient = _find_patient(hass, patient_id)
+# ----------------------------------------------------------------------
+# Medication (shared write path)
+# ----------------------------------------------------------------------
+async def log_medication_internal(
+    hass: HomeAssistant,
+    patient_conf: dict[str, Any],
+    med_conf: dict[str, Any],
+    when: datetime,
+    force: bool,
+) -> dict[str, Any]:
+    """Guardrail-checked MedicationAdministration write.
 
-    assignment = next(
-        (a for a in patient.get(ATTR_MEDICATIONS) or [] if a[ASSIGN_KEY] == med_key),
-        None,
-    )
-    if assignment is None:
+    BOTH entry paths (service handler and buttons) funnel through here —
+    the 0.1.0 fire-and-forget bug that swallowed guardrail refusals cannot
+    return via a new call site, because there is only one validation path
+    and it raises.
+    """
+    patient_id = patient_conf["id"]
+    rxnorm = med_conf.get(CAT_RXNORM)
+    if not rxnorm:
         raise HomeAssistantError(
-            f"'{med_key}' is not assigned to patient '{patient_id}'. "
-            "Assign it in integration options first."
+            f"Medication '{med_conf.get(CAT_DISPLAY)}' has no verified RxNorm code"
         )
-    catalog = effective_catalog_for_entry(entry.data)
-    rxnorm = catalog[med_key][CAT_RXNORM]
 
-    # --- Live guardrail query ---------------------------------------------
-    since = (dt_util.utcnow() - timedelta(hours=24)).isoformat()
-    try:
-        recent = await coordinator.client.async_search(
-            "MedicationAdministration",
-            {
-                "subject": f"Patient/{patient_id}",
-                "code": f"{RXNORM_SYSTEM}|{rxnorm}",
-                "_count": str(MED_PAGE_SIZE),
-            },
+    runtime = _runtime_for_patient(hass, patient_id)
+    client: MedplumClient = runtime["client"]
+
+    # Recent doses of this drug (client-side window; see coordinator note)
+    admins_raw = await client.async_search(
+        "MedicationAdministration",
+        {
+            "subject": f"Patient/{patient_id}",
+            "code": f"{RXNORM_SYSTEM}|{rxnorm}",
+            "_count": "100",
+        },
+    )
+    doses = [
+        d
+        for d in parse_administrations(
+            [e.get("resource", {}) for e in admins_raw if "resource" in e]
         )
-    except MedplumError as err:
-        raise HomeAssistantError(f"Guardrail check failed: {err}") from err
-    cutoff = dt_util.utcnow() - timedelta(hours=24)
-    times = [
-        t
-        for t in (parse_instant(a.get("effectiveDateTime")) for a in recent)
-        if t is not None and t >= cutoff
+        if d.when <= when  # future doses never constrain a past one
     ]
-    count_24h = len(times)
-    max_doses = assignment.get(ASSIGN_MAX_DOSES_24H)
-    spacing_h = assignment.get(ASSIGN_SPACING_H)
 
-    violations: list[str] = []
-    if max_doses is not None and count_24h >= max_doses:
-        violations.append(
-            f"24-hour cap reached: {count_24h} of max {max_doses} doses already recorded"
-        )
-    if times and spacing_h is not None:
-        hours_since = (dt_util.utcnow() - max(times)).total_seconds() / 3600.0
-        if hours_since < spacing_h:
-            violations.append(
-                f"Spacing minimum violated: last dose {hours_since:.1f} h ago, "
-                f"minimum {spacing_h} h"
-            )
-    if violations and not force:
-        raise HomeAssistantError(
-            "Dose refused. " + "; ".join(violations)
-            + ". Repeat with force: true to record it anyway."
-        )
+    verdict = evaluate_guardrail(
+        [d for d in doses if d.when >= when - __import__("datetime").timedelta(hours=24)],
+        int(med_conf.get(CAT_MAX_DOSES_24H, 5)),
+        float(med_conf.get(CAT_MIN_SPACING_H, 4)),
+        when,
+    )
+    if verdict.refusal and not force:
+        raise HomeAssistantError(verdict.refusal)
 
     administration = {
         "resourceType": "MedicationAdministration",
         "status": "completed",
         "subject": {"reference": f"Patient/{patient_id}"},
-        "effectiveDateTime": _resolve_effective(call),
         "medicationCodeableConcept": {
-            "coding": [
-                {
-                    "system": RXNORM_SYSTEM,
-                    "code": rxnorm,
-                    "display": catalog[med_key].get(CAT_DISPLAY, med_key),
-                }
-            ]
+            "coding": [{"system": RXNORM_SYSTEM, "code": rxnorm,
+                        "display": med_conf.get(CAT_DISPLAY)}]
         },
-        "dosage": {
-            "text": assignment.get(CAT_DOSE_TEXT)
-            or catalog[med_key].get(CAT_DOSE_TEXT, "")
-        },
+        "effectiveDateTime": when.isoformat(),
+        "dosage": {"text": med_conf.get(CAT_DOSE_TEXT) or "1 dose"},
     }
     try:
-        created = await coordinator.client.async_create_resource(administration)
+        created = await client.async_create("MedicationAdministration", administration)
     except MedplumError as err:
         raise HomeAssistantError(f"Medplum rejected the administration: {err}") from err
+
+    hass.bus.async_fire(
+        "medplum_medication_logged",
+        {
+            "patient": patient_conf.get("name", patient_id),
+            "medication": med_conf.get(CAT_DISPLAY),
+            "rxnorm": rxnorm,
+            "administration_id": created.get("id"),
+            "forced": bool(force and verdict.refusal),
+            "refused_then_forced": verdict.refusal,
+        },
+    )
     _LOGGER.info(
-        "Logged %s for patient %s (24h count now %s, force=%s)",
-        med_key,
-        patient_id,
-        count_24h + 1,
-        force,
+        "Logged %s for %s%s",
+        med_conf.get(CAT_DISPLAY),
+        patient_conf.get("name"),
+        " (guardrail overridden)" if force and verdict.refusal else "",
     )
-    _notify(hass, med_key.replace("_", " "), f"dose #{count_24h + 1} in 24 h", created)
-    await coordinator.async_request_refresh()
+    if coordinator := runtime.get("coordinator"):
+        coordinator.async_request_refresh()
+    return created
 
 
-def _notify(hass: HomeAssistant, what: str, detail: str, created: dict[str, Any]) -> None:
-    """Best-effort Logbook entry carrying the server-assigned resource id."""
-    async_log_entry(
-        hass,
-        name="Medplum",
-        message=f"{what} recorded ({created.get('resourceType')}/{created.get('id')}) — {detail}",
-        domain=DOMAIN,
-    )
+async def async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Resolve device/key, validate assignment, delegate to the shared path."""
+    patient_id = resolve_patient_id(hass, call.data[ATTR_DEVICE_ID])
+    patient_conf = find_patient_conf(hass, patient_id)
 
+    key = call.data[ATTR_MEDICATION_KEY]
+    runtime = _runtime_for_patient(hass, patient_id)
+    coordinator = runtime.get("coordinator")
+    med_conf = coordinator.med_config(patient_conf, key) if coordinator else None
+    if med_conf is None:
+        assigned = ", ".join(
+            sorted(m["key"] for m in patient_conf.get(ATTR_MEDICATIONS, []))
+        ) or "(none)"
+        raise HomeAssistantError(
+            f"'{key}' is not assigned to this patient. Assigned: {assigned}"
+        )
 
-def async_register_services(hass: HomeAssistant) -> None:
-    """Register service handlers.
-
-    IMPORTANT: the coroutine functions are registered DIRECTLY. Wrapping in
-    hass.async_create_task would detach the call and swallow
-    HomeAssistantError (guardrail refusals would vanish instead of failing
-    the service call in the UI). Handlers receive (call) as HA binds them;
-    hass closure via functools.partial below.
-    """
-    import functools
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_LOG_TEMPERATURE,
-        functools.partial(_async_handle_log_temperature, hass),
-        schema=LOG_TEMP_SCHEMA,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_LOG_MEDICATION,
-        functools.partial(_async_handle_log_medication, hass),
-        schema=LOG_MED_SCHEMA,
+    when = parse_effective(call.data.get(ATTR_EFFECTIVE_DATETIME))
+    await log_medication_internal(
+        hass, patient_conf, med_conf, when, bool(call.data.get(ATTR_FORCE, False))
     )
 
 
-def async_unload_services(hass: HomeAssistant) -> None:
-    hass.services.async_remove(DOMAIN, SERVICE_LOG_TEMPERATURE)
-    hass.services.async_remove(DOMAIN, SERVICE_LOG_MEDICATION)
+# ----------------------------------------------------------------------
+# Runtime lookup (defined by __init__; circular import avoided via late import)
+# ----------------------------------------------------------------------
+def _runtime_for_patient(hass: HomeAssistant, patient_id: str) -> dict[str, Any]:
+    from . import DOMAIN as _DOMAIN  # noqa: F401
 
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+        if not runtime:
+            continue
+        for conf in entry.data.get(CONF_PATIENTS, []):
+            if conf["id"] == patient_id:
+                return runtime
+    raise HomeAssistantError(
+        f"No loaded Medplum entry owns patient {patient_id}"
+    )
