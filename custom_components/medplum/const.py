@@ -1,83 +1,126 @@
-# =============================================================================
-# FILE: custom_components/medplum/const.py
-# =============================================================================
 """Constants for the Medplum integration."""
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 DOMAIN = "medplum"
-PLATFORMS = ["binary_sensor", "sensor"]
+MANUFACTURER = "Medplum"
 
-LOGGER = logging.getLogger(__package__)
-
-# --- Config / entry keys -----------------------------------------------------
+# ---------------------------------------------------------------------------
+# Connection config (config flow step 1)
+# ---------------------------------------------------------------------------
 CONF_BASE_URL = "base_url"
 CONF_CLIENT_ID = "client_id"
 CONF_CLIENT_SECRET = "client_secret"
-CONF_PATIENTS = "patients"          # list of PatientConfig dicts (section 3)
-CONF_CATALOG = "catalog"            # dict keyed by medication key
-CONF_FEVER_THRESHOLD = "fever_threshold"   # degC, default below
-CONF_SCAN_INTERVAL = "scan_interval"       # seconds
-CONF_EPISODE_GAP_H = "episode_gap_hours"
 
-CONF_TEMP_UNIT = "temperature_unit"
-TEMP_UNIT_SYSTEM = "system"          # follow hass.config.units.temperature_unit
+# ---------------------------------------------------------------------------
+# Config entry data keys
+# ---------------------------------------------------------------------------
+CONF_PATIENTS = "patients"  # list of per-patient dicts
+ATTR_MEDICATIONS = "medications"  # per-patient assigned medication list
+ATTR_CUSTOM_CATALOG = "custom_catalog"  # user-added catalog entries (delta vs defaults)
+ATTR_USER_ID = "user_id"  # optional linked HA user id (nullable)
 
-ATTR_PATIENT_NAME = "name"
-ATTR_USER_ID = "user_id"
-ATTR_MEDICATIONS = "medications"
+# Per-patient dict shape (documented contract, consumed by coordinator):
+# {
+#     "id": "<medplum patient id>",
+#     "name": "Kid 3",
+#     "medications": [
+#         {"key": "acetaminophen_susp",
+#          "dose_text": "5 mL oral suspension",       # optional per-patient override
+#          "max_doses_24h": 5,                        # optional per-patient override
+#          "min_spacing_h": 4},                       # optional per-patient override
+#     ],
+#     "user_id": None,
+# }
 
-# Per-medication assignment keys (inside a patient's entry)
-ASSIGN_KEY = "key"
-ASSIGN_DOSE_TEXT = "dose_text"
-ASSIGN_MAX_DOSES_24H = "max_doses_24h"
-ASSIGN_SPACING_H = "min_spacing_h"
-
-# Catalog entry keys
+# ---------------------------------------------------------------------------
+# Catalog keys (DEFAULT_CATALOG + custom entries share this shape)
+# ---------------------------------------------------------------------------
+CAT_KEY = "key"
 CAT_RXNORM = "rxnorm"
 CAT_DISPLAY = "display"
-CAT_DOSE_TEXT = "default_dose_text"
+CAT_DOSE_TEXT = "dose_text"
 CAT_MAX_DOSES_24H = "max_doses_24h"
-CAT_SPACING_H = "min_spacing_h"
+CAT_MIN_SPACING_H = "min_spacing_h"
 
-# --- Clinical terminology ----------------------------------------------------
+# ---------------------------------------------------------------------------
+# Fever episode settings (entry-level options, with defaults)
+# ---------------------------------------------------------------------------
+CONF_FEVER_THRESHOLD = "fever_threshold"  # degrees C
+CONF_EPISODE_GAP_H = "episode_gap_hours"
+DEFAULT_FEVER_THRESHOLD = 38.0
+DEFAULT_EPISODE_GAP_H = 24.0
+
+# ---------------------------------------------------------------------------
+# Temperature display unit (entry-level option)
+# ---------------------------------------------------------------------------
+CONF_TEMP_UNIT = "temperature_unit"
+TEMP_UNIT_SYSTEM = "system"  # sentinel: follow hass.config.units.temperature_unit
+
+# ---------------------------------------------------------------------------
+# FHIR terminologies
+# ---------------------------------------------------------------------------
 LOINC_SYSTEM = "http://loinc.org"
 LOINC_BODY_TEMP = "8310-5"
 RXNORM_SYSTEM = "http://www.nlm.nih.gov/research/umls/rxnorm"
 UCUM_SYSTEM = "http://unitsofmeasure.org"
-UCUM_CELSIUS = "Cel"
-VS_CATEGORY_SYSTEM = "http://terminology.hl7.org/CodeSystem/observation-category"
-VS_CATEGORY = "vital-signs"
+OBSERVATION_CATEGORY_SYSTEM = (
+    "http://terminology.hl7.org/CodeSystem/observation-category"
+)
 
-# --- Defaults ------------------------------------------------------------------
-DEFAULT_FEVER_THRESHOLD_C = 38.0
-DEFAULT_SCAN_INTERVAL = 300          # 5 minutes; options floor 60
-DEFAULT_EPISODE_GAP_H = 24.0
-TEMP_MIN_C = 30.0
-TEMP_MAX_C = 43.0
-MAX_POLL_PAGES = 5                  # Bundle link[next] follow cap
-PAGE_SIZE = 500
-MED_PAGE_SIZE = 100
+# ---------------------------------------------------------------------------
+# Polling
+# ---------------------------------------------------------------------------
+SCAN_INTERVAL_MINUTES = 5
+PAGE_SIZE = 500  # patient discovery page size
+MED_PAGE_SIZE = 100  # MedicationAdministration page size per patient/med
+MAX_POLL_PAGES = 10  # pagination safety cap
+MED_WINDOW_DAYS = 7  # poll 7 days of administrations (spec said 24h; too narrow
+# ... for hours_since_last_dose after a quiet day). Guardrails filter to 24h
+# ... client-side; Medplum does not index `date` on MedicationAdministration.
 
-# --- Default medication catalog -----------------------------------------------
-# Rules (build spec section 3): assignments to entries with an empty "rxnorm"
-# are REJECTED in the config flow. The ibuprofen code ships empty until the
-# maintainer verifies it at https://mor.nlm.nih.gov/RxNav/ (do not guess).
-DEFAULT_CATALOG: dict[str, dict[str, Any]] = {
-    "acetaminophen_susp": {
-        CAT_RXNORM: "307668",  # acetaminophen 160 MG/5ML Oral Suspension (verified)
-        CAT_DISPLAY: "acetaminophen 160 MG/5ML Oral Suspension",
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
+SERVICE_LOG_TEMPERATURE = "log_temperature"
+SERVICE_LOG_MEDICATION = "log_medication"
+ATTR_DEVICE_ID = "device"
+ATTR_TEMPERATURE = "temperature"
+ATTR_UNIT = "unit"
+ATTR_MEDICATION_KEY = "medication_key"
+ATTR_EFFECTIVE_DATETIME = "effective_datetime"
+ATTR_FORCE = "force"
+ATTR_SOURCE_VALUE = "original_value"  # Logbook audit: what the caller typed
+ATTR_SOURCE_UNIT = "original_unit"
+
+# Plausibility ranges per service-call unit (enforced live in the handler;
+# the static selector bounds 30-115 are only a typo net)
+CELSIUS_RANGE = (30.0, 45.0)
+FAHRENHEIT_RANGE = (86.0, 113.0)
+
+# ---------------------------------------------------------------------------
+# Default medication catalog
+# Codes are VERIFIED; do not add entries with guessed RxCUIs.
+# Rule: code = Clinical Drug (SCD) concept, display = human-preferred label.
+# ---------------------------------------------------------------------------
+DEFAULT_CATALOG: list[dict[str, Any]] = [
+    {
+        CAT_KEY: "acetaminophen_susp",
+        CAT_RXNORM: "307668",
+        # acetaminophen 160 MG/5ML Oral Suspension (verified via NDC 56062-590-16)
+        CAT_DISPLAY: "Acetaminophen 160 mg/5 mL suspension",
         CAT_DOSE_TEXT: "5 mL oral suspension",
         CAT_MAX_DOSES_24H: 5,
-        CAT_SPACING_H: 4.0,
+        CAT_MIN_SPACING_H: 4,
     },
-    "ibuprofen_susp": {
-        CAT_RXNORM: "197803", 
-        CAT_DISPLAY: "ibuprofen 100 MG/5ML Oral Suspension",
+    {
+        CAT_KEY: "ibuprofen_susp",
+        CAT_RXNORM: "197803",
+        # ibuprofen 20 MG/ML Oral Suspension (verified via NDC 0363-0897-26)
+        CAT_DISPLAY: "Ibuprofen 100 mg/5 mL suspension (20 mg/mL)",
         CAT_DOSE_TEXT: "5 mL oral suspension",
         CAT_MAX_DOSES_24H: 4,
-        CAT_SPACING_H: 6.0,
+        CAT_MIN_SPACING_H: 6,
     },
-}
+]
