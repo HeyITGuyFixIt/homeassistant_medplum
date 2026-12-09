@@ -1,53 +1,90 @@
 # Medplum for Home Assistant
 
-Custom Home Assistant integration for a self-hosted [Medplum](https://www.medplum.com/)
-FHIR R4 server. Tracks family health data — built around recurring-fever
-surveillance for young children — with Medplum as the durable source of truth.
+Track your household's medical data — temperatures, medication doses, fever
+episodes — in a self-hosted [Medplum](https://medplum.com) FHIR server, and
+surface it as native Home Assistant entities. Medplum is the source of
+truth: HA entities are derived state that rebuilds from the server.
 
 ## Features
 
-- **Opt-in patient discovery** — connect only the patients you choose
-- **Per-patient medication assignment** from a two-layer catalog
-  (component defaults + your custom entries; RxNorm-coded)
-- **Write path**: `medplum.log_temperature`, `medplum.log_medication`
-  services with **live 24 h-dose-cap and minimum-spacing guardrails**
-  (refusals are explicit service errors; `force: true` overrides)
-- **Read path** (poll, default 5 min):
-  - temperature (long-term statistics/graphs via `state_class: measurement`)
-  - fever binary sensor (threshold configurable, default 38.0 °C)
-  - max-24 h temperature
-  - per-med dose counter (24 h) and hours-since-last-dose
-  - **fever-episode ledger** (diagnostic sensor attributes): start, end,
-    peak, duration, doses per med, minutes-to-drop after each dose
-- Patient → HA user linkage for per-user dashboards (presentation only —
-  see Security below)
-- Multiple config entries supported (one per Medplum project credential)
+- **Opt-in patient discovery** — connect only the family members you choose;
+  server data is never modified by connecting or disconnecting.
+- **Coded FHIR records** — temperatures are `Observation` (LOINC 8310-5),
+  doses are `MedicationAdministration` (RxNorm-coded). Exportable,
+  portable, usable by any FHIR consumer.
+- **Per-patient medication assignment** with 24h dose caps and minimum
+  spacing guardrails (overridable per call with `force`).
+- **Tap-to-log dose buttons** — one per patient × assigned medication.
+- **Read-back entities**: latest temperature (long-term statistics via
+  `state_class: measurement`), fever binary sensor, dose counters,
+  hours-since-dose, and a **fever episode ledger** — episodes are maximal
+  runs of fever readings; antipyretic-masked dips don't falsely close one.
+- **Configurable display unit** (system default / °C / °F) with canonical
+  Celsius storage; explicit unit per service call so data is never
+  ambiguous.
+
+## Requirements
+
+- A Medplum server (self-hosted or Medplum cloud) and a dedicated
+  `ClientApplication` with its ID + secret.
+- Home Assistant 2025.1 or newer.
 
 ## Setup
 
-1. In Medplum, create a **ClientApplication** (Project Admin page) and copy
-   its ID and secret.
-2. Settings → Devices & services → Add integration → **Medplum**.
-3. Enter base URL + credentials (validated live), select patients, assign
-   medications per patient.
+1. In Medplum, create a **dedicated client** (Project → Admin → Clients)
+   for Home Assistant. Copy the secret at creation time — it is shown once.
+2. *(Recommended)* Attach an `AccessPolicy` to the client's project
+   membership, allowing `Patient` (read-only), `Observation`, and
+   `MedicationAdministration`.
+3. Install this integration (HACS custom repository or the Marketplace).
+4. Add the integration, enter the **API server URL** — not the web app
+   (see Troubleshooting) — plus the client ID and secret.
+5. Select the patients to connect and assign their medications.
 
-## Security model (read this)
+## Usage
 
-The integration holds **one** project-wide client credential. Patient→user
-linkage filters **presentation** (dashboards) only; it is NOT an access
-boundary. Any HA admin can invoke the services for any connected patient.
-True compartmentalization lives in Medplum: separate projects with
-restricted AccessPolicies per ClientApplication, one config entry each.
+- **Log a temperature**: the `medplum.log_temperature` action, or wire a
+  dashboard button to it. Value + explicit unit; canonical °C is stored.
+- **Log a dose**: press the patient's `button.<name>_log_<medication>`, or
+  call `medplum.log_medication` (accepts `effective_datetime` for
+  backfills and `force` to override a guardrail refusal).
+- **Backfilling history**: enter doses/temperatures **chronologically** —
+  guardrails evaluate each dose against the window ending at its own
+  timestamp, so a legal-at-the-time schedule backfills cleanly.
+- **Export for a doctor visit**: the episode ledger sensor's
+  `recent_episodes` attribute plus HA's temperature statistics/History
+  cards cover the usual visit summary.
 
-## Known limitations (0.1.0)
+## Troubleshooting
 
-- Poll-only (no Medplum Bot/webhook push yet)
-- Medication catalog additions via options flow; per-assignment dose/limit
-  overrides are stored but editable only by editing the config entry data
-- Bundle import not included (use the companion YAML package / raw FHIR)
-- One patient's poll failure fails the whole cycle (retry ladder applies)
+| Symptom | Cause and fix |
+|---|---|
+| `Token request failed (HTTP 405)` from nginx | `base_url` points at the Medplum **web app**, not the **API server**. Use the API host/port (commonly `:8103`, not the app's `:8104`). |
+| `Authentication failed` with fresh credentials | Secret was copied after the once-only reveal (masked value), the client is in a different project, or Cloudflare Access/Zero Trust is intercepting `/oauth2/token` — bypass that path for the integration. |
+| `Unknown search parameter: date` | Some Medplum builds don't index `date` on MedicationAdministration. This integration filters dates client-side; don't re-add the parameter without checking. |
+| Temperature statistics restart | Switching the display unit starts a fresh long-term statistics series. Pick a unit once and keep it. |
+| Empty user dropdown in "Edit patient" | HA version lacks the user-listing API the flow tries first; linking is optional and the flow degrades gracefully. |
 
-## License / attribution
+## Security notes
 
-RxNorm codes: U.S. National Library of Medicine. Verify any code you add at
-https://mor.nlm.nih.gov/RxNav/ — do not trust unverified RxCUIs.
+- Linking patients to HA users is **presentation-level filtering, not a
+  security boundary**. Anyone with HA access to the integration's actions
+  can log for any connected patient. For real compartmentalization, use
+  separate Medplum projects with separate ClientApplications (one HA config
+  entry per project) and AccessPolicies.
+- Store credentials only in the config entry; never in YAML or scripts.
+
+## Medication codes
+
+Medication catalog entries require a **verified** RxCUI. Look it up at
+[RxNav](https://mor.nlm.nih.gov/RxNav) — the NDC printed on the bottle
+resolves it in one query (`rxnav.nlm.nih.gov/REST/rxcui.json?idtype=NDC&id=...`).
+RxNorm normalizes concentrations (100 mg/5 mL → 20 mg/mL), so search by the
+normalized form if the bottle text finds nothing. Never guess a code: a
+wrong-but-plausible RxCUI poisons the record silently.
+
+## Status
+
+1.0.0 — in active development by a sole maintainer with Lumo AI assistance (issues welcome, PRs
+reviewed as time allows). Roadmap: NDC-assisted medication lookup, dose
+inventory devices, Medplum Bot push. Not affiliated with Medplum.
