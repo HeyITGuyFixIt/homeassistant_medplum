@@ -15,6 +15,14 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from homeassistant.config_entries import ConfigFlow, OptionsFlow
+
+try:
+    from homeassistant.config_entries import OptionsFlowWithReload
+except ImportError:
+    # HA < 2026.6: fall back to plain OptionsFlow (update listener era)
+    OptionsFlowWithReload = OptionsFlow
+
 from .api import MedplumAuthError, MedplumClient, MedplumError
 from .const import (
     ATTR_CUSTOM_CATALOG,
@@ -355,7 +363,7 @@ def effective_catalog_from_plain(catalog_list: list[dict[str, Any]]) -> dict[str
 # ----------------------------------------------------------------------
 # Options flow
 # ----------------------------------------------------------------------
-class MedplumOptionsFlowHandler(OptionsFlow):
+class MedplumOptionsFlowHandler(OptionsFlowWithReload):
     """Menu-driven options: rediscover, edit patient, catalog, settings."""
 
     _edit_state: dict[str, Any] | None = None
