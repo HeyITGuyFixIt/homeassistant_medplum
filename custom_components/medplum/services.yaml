@@ -57,13 +57,6 @@ log_medication:
         device:
           filter:
             - integration: medplum
-    medication_key:
-      name: Medication
-      description: Catalog key of the medication (must be assigned to this patient)
-      required: true
-      example: acetaminophen_susp
-      selector:
-        text: {}
     effective_datetime:
       name: Given at
       description: When the dose was given (leave blank for now)
