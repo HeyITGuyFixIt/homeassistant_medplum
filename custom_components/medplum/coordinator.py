@@ -1,153 +1,208 @@
-# =============================================================================
-# FILE: custom_components/medplum/coordinator.py
-# =============================================================================
-"""Polling coordinator: one refresh pulls every connected patient's data.
-
-Per patient per cycle:
-  - Observations: LOINC 8310-5; re-sorted locally (do not trust _sort
-    semantics across servers).
-  - MedicationAdministrations per assigned med over a 7-day window (DEV from
-    spec's 24 h: hours_since_last_dose needs history older than 24 h after a
-    quiet day; 7 days at _count=100 is ample for household use).
-
-Writes are pushed straight into Medplum by services, then the coordinator
-is refreshed — this poll never writes.
-"""
+"""DataUpdateCoordinator: per-patient polling of Medplum."""
 from __future__ import annotations
 
-from datetime import timedelta
+import logging
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from homeassistant.util import dt as dt_util
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    timedelta,
+)
+
+from homeassistant.const import UnitOfTemperature
 
 from .api import MedplumClient, MedplumError
+from .config_flow import effective_catalog
 from .const import (
-    ASSIGN_KEY,
     ATTR_MEDICATIONS,
-    ATTR_PATIENT_NAME,
-    CAT_RXNORM,
-    CONF_CATALOG,
+    CONF_EPISODE_GAP_H,
+    CONF_FEVER_THRESHOLD,
     CONF_PATIENTS,
-    CONF_SCAN_INTERVAL,
-    DEFAULT_CATALOG,
+    CONF_TEMP_UNIT,
     DEFAULT_EPISODE_GAP_H,
-    DEFAULT_SCAN_INTERVAL,
-    DOMAIN,
+    DEFAULT_FEVER_THRESHOLD,
     LOINC_BODY_TEMP,
     LOINC_SYSTEM,
-    LOGGER,
+    MAX_TEMPS_KEPT,
     MED_PAGE_SIZE,
+    MED_WINDOW_DAYS,
     RXNORM_SYSTEM,
-    CONF_TEMP_UNIT,
-    TEMP_UNIT_SYSTEM
+    SCAN_INTERVAL_MINUTES,
+    TEMP_UNIT_SYSTEM,
 )
-from .models import MedDose, PatientData, TempReading, parse_instant
+from .models import (
+    TempReading,
+    derive_episodes,
+    doses_in_window,
+    hours_since_last,
+    parse_administrations,
+    parse_temperature_observations,
+)
 
-MED_WINDOW_DAYS = 7
+_LOGGER = logging.getLogger(__name__)
 
 
-def effective_catalog_for_entry(entry_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """DEFAULT_CATALOG overlaid with the entry's custom delta.
+class MedplumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Polls temperatures and medication administrations per patient.
 
-    NOTE: duplicates the same helper in config_flow.py; consolidate into
-    const.py or a helpers module during the first cleanup pass.
+    Medplum is the source of truth: everything here is derived state that
+    rebuilds from the server. Entities are disposable; data is not.
     """
-    merged: dict[str, dict[str, Any]] = {k: dict(v) for k, v in DEFAULT_CATALOG.items()}
-    for key, value in (entry_data.get(CONF_CATALOG) or {}).items():
-        merged[key] = dict(value)
-    return merged
 
-
-class MedplumCoordinator(DataUpdateCoordinator[dict[str, PatientData]]):
-    """data: patient_id -> PatientData for every connected patient."""
-
-    def __init__(self, hass: HomeAssistant, entry, client: MedplumClient) -> None:
-        # config_entry= is REQUIRED by async_config_entry_first_refresh on
-        # HA >= 2024.9 (hard requirement on 2025.x cores). Do not drop it.
-        scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        client: MedplumClient,
+        entry: Any,
+    ) -> None:
         super().__init__(
             hass,
-            LOGGER,
-            config_entry=entry,
-            name=f"{DOMAIN} {entry.title}",
-            update_interval=timedelta(seconds=scan_interval),
+            _LOGGER,
+            name=f"Medplum ({entry.data['base_url']})",
+            update_interval=timedelta(minutes=SCAN_INTERVAL_MINUTES),
+            config_entry=entry,  # required by async_config_entry_first_refresh
         )
-        self.entry = entry
         self.client = client
-        self.episode_gap_hours: float = DEFAULT_EPISODE_GAP_H
+        self.entry = entry
+
+        # Resolved display unit: 'system' sentinel -> HA's configured unit;
+        # otherwise the stored °C/°F value. Cached once per entry lifetime
+        # (reload rebuilds the coordinator) so every entity agrees.
+        stored = entry.data.get(CONF_TEMP_UNIT, TEMP_UNIT_SYSTEM)
         self.temp_display_unit = (
             hass.config.units.temperature_unit
-            if entry.data.get(CONF_TEMP_UNIT, TEMP_UNIT_SYSTEM) == TEMP_UNIT_SYSTEM
-            else entry.data[CONF_TEMP_UNIT]
+            if stored == TEMP_UNIT_SYSTEM
+            else stored
         )
 
-    async def _async_update_data(self) -> dict[str, PatientData]:
-        """Poll every connected patient. One patient's failure fails the
-        cycle (coordinator surfaces UpdateFailed); acceptable for a family
-        server — revisit only if you ever connect flaky remote projects."""
-        data: dict[str, PatientData] = {}
-        for patient_conf in self.entry.data.get(CONF_PATIENTS) or []:
+        self.fever_threshold_c = float(
+            entry.data.get(CONF_FEVER_THRESHOLD, DEFAULT_FEVER_THRESHOLD)
+        )
+        self.episode_gap_h = float(
+            entry.data.get(CONF_EPISODE_GAP_H, DEFAULT_EPISODE_GAP_H)
+        )
+        self.catalog = effective_catalog(entry)
+
+    # ------------------------------------------------------------------
+    def patient_configs(self) -> list[dict[str, Any]]:
+        return self.entry.data.get(CONF_PATIENTS, [])
+
+    def assigned_meds(self, patient_conf: dict[str, Any]) -> list[dict[str, Any]]:
+        """Merged (catalog + per-patient overrides) medication configs."""
+        merged = []
+        for m in patient_conf.get(ATTR_MEDICATIONS, []):
+            base = self.catalog.get(m["key"])
+            if base is None:
+                _LOGGER.debug(
+                    "Patient %s has assignment for unknown key %s (removed "
+                    "from catalog?) — skipping",
+                    patient_conf.get("name"),
+                    m["key"],
+                )
+                continue
+            conf = dict(base)
+            conf.update({k: v for k, v in m.items() if v is not None})
+            merged.append(conf)
+        return merged
+
+    # ------------------------------------------------------------------
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Poll every connected patient. Partial failure degrades to
+        per-patient error state rather than poisoning the whole refresh.
+        """
+        data: dict[str, Any] = {}
+        now = self.hass.util_datetime() if hasattr(self.hass, "util_datetime") else None
+        from homeassistant.util import dt as dt_util
+
+        now = dt_util.utcnow()
+        for patient_conf in self.patient_configs():
             pid = patient_conf["id"]
-            # Let MedplumError propagate -> UpdateFailed -> retry ladder.
-            data[pid] = await self._async_poll_patient(patient_conf)
+            try:
+                data[pid] = await self._async_poll_patient(patient_conf, now)
+            except MedplumError as err:
+                _LOGGER.warning(
+                    "Poll failed for patient %s: %s", patient_conf.get("name"), err
+                )
+                if pid in self.data:
+                    data[pid] = self.data[pid]  # keep stale rather than unknown
+                else:
+                    data[pid] = {"error": str(err)}
         return data
 
-    async def _async_poll_patient(self, conf: dict[str, Any]) -> PatientData:
-        pid = conf["id"]
-        data = PatientData(patient_id=pid, name=conf.get(ATTR_PATIENT_NAME, pid))
+    async def _async_poll_patient(
+        self, patient_conf: dict[str, Any], now: datetime
+    ) -> dict[str, Any]:
+        pid = patient_conf["id"]
 
-        # --- Observations (temperature) -------------------------------------
-        observations = await self.client.async_search(
+        # --- Temperatures: one query, newest 500 -----------------------
+        temps_bundle = await self.client.async_search(
             "Observation",
             {
                 "subject": f"Patient/{pid}",
                 "code": f"{LOINC_SYSTEM}|{LOINC_BODY_TEMP}",
-                "_count": "500",
+                "_count": str(MAX_TEMPS_KEPT),
+                "_sort": "-date",
             },
         )
-        readings: list[TempReading] = []
-        for obs in observations:
-            when = parse_instant(obs.get("effectiveDateTime"))
-            value = (obs.get("valueQuantity") or {}).get("value")
-            if when is None or value is None:
-                continue
-            readings.append(TempReading(when=when, value=float(value)))
-        readings.sort(key=lambda r: r.when)
-        data.readings = readings
+        temp_resources = [
+            e.get("resource", {}) for e in temps_bundle if "resource" in e
+        ]
+        readings = parse_temperature_observations(temp_resources)
+        episodes = derive_episodes(readings, self.fever_threshold_c, self.episode_gap_h)
 
-        # --- MedicationAdministrations per assigned med ---------------------
-        catalog = effective_catalog_for_entry(self.entry.data)
-        window_start_dt = dt_util.utcnow() - timedelta(days=MED_WINDOW_DAYS)
-        for assignment in conf.get(ATTR_MEDICATIONS) or []:
-            key = assignment[ASSIGN_KEY]
-            rxnorm = catalog.get(key, {}).get(CAT_RXNORM)
+        # --- Administrations: client-side 7d window --------------------
+        # NOTE: no `date` search parameter — Medplum (as of this build)
+        # returns HTTP 400 "Unknown search parameter: date" on
+        # MedicationAdministration. Filter locally. Restore server-side
+        # filtering only after verifying the parameter is indexed.
+        window_start_dt = now - timedelta(days=MED_WINDOW_DAYS)
+        doses_all: dict[str, list] = {}
+        doses_24h: dict[str, list] = {}
+        hours_since: dict[str, Any] = {}
+
+        for med in self.assigned_meds(patient_conf):
+            rxnorm = med["rxnorm"]
             if not rxnorm:
-                data.doses[key] = []
                 continue
-            admins = [
-                a
-                for a in await self.client.async_search(
-                    "MedicationAdministration",
-                    {
-                        "subject": f"Patient/{pid}",
-                        "code": f"{RXNORM_SYSTEM}|{rxnorm}",
-                        "_count": str(MED_PAGE_SIZE),
-                    },
-                )
-                if (when := parse_instant(a.get("effectiveDateTime")))
-                and when >= window_start_dt
+            admins_raw = await self.client.async_search(
+                "MedicationAdministration",
+                {
+                    "subject": f"Patient/{pid}",
+                    "code": f"{RXNORM_SYSTEM}|{rxnorm}",
+                    "_count": str(MED_PAGE_SIZE),
+                },
+            )
+            admin_resources = [
+                e.get("resource", {}) for e in admins_raw if "resource" in e
             ]
-            doses: list[MedDose] = []
-            for admin in admins:
-                if admin.get("status") == "entered-in-error":
-                    continue
-                when = parse_instant(admin.get("effectiveDateTime"))
-                if when is not None:
-                    doses.append(MedDose(when=when))
-            doses.sort(key=lambda d: d.when, reverse=True)  # newest first
-            data.doses[key] = doses
+            parsed = [
+                d
+                for d in parse_administrations(admin_resources)
+                if d.when >= window_start_dt
+            ]
+            doses_all[med["key"]] = parsed
+            doses_24h[med["key"]] = doses_in_window(parsed, rxnorm, now, 24.0)
+            hours_since[med["key"]] = hours_since_last(parsed, rxnorm, now)
 
-        return data
+        latest = readings[-1] if readings else None
+        return {
+            "name": patient_conf.get("name", pid),
+            "readings": readings,
+            "latest": latest,
+            "episodes": episodes,
+            "doses_7d": doses_all,
+            "doses_24h": doses_24h,
+            "hours_since_last": hours_since,
+        }
 
+    # ------------------------------------------------------------------
+    def patient_data(self, pid: str) -> dict[str, Any] | None:
+        return (self.data or {}).get(pid)
+
+    def med_config(self, patient_conf: dict[str, Any], key: str) -> dict[str, Any] | None:
+        for med in self.assigned_meds(patient_conf):
+            if med["key"] == key:
+                return med
+        return None
