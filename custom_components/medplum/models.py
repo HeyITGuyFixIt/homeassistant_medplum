@@ -3,6 +3,8 @@
 This module is deliberately dependency-free so the episode algorithm and
 guardrail math can be unit-tested standalone.
 """
+_LOGGER = logging.getLogger(__name__)
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -53,11 +55,15 @@ def parse_temperature_observations(resources: list[dict[str, Any]]) -> list[Temp
         if value is None:
             continue
         try:
-            readings.append(
-                TempReading(float(value), obs.get("id"))
-            )
+            value_f = float(value)
         except (TypeError, ValueError):
+            _LOGGER.warning(
+                "Skipping Observation %s: unparseable valueQuantity.value %r",
+                obs.get("id"),
+                value,
+            )
             continue
+        readings.append(TempReading(value_f, obs.get("id")))
     readings.sort(key=lambda r: r.when)
     return readings
 
