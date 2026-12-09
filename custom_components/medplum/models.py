@@ -3,13 +3,13 @@
 This module is deliberately dependency-free so the episode algorithm and
 guardrail math can be unit-tested standalone.
 """
-_LOGGER = logging.getLogger(__name__)
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
+
+_LOGGER = logging.getLogger(__name__)
 
 def parse_instant(value: Any) -> datetime | None:
     """Parse an ISO-8601 datetime from FHIR; None on missing/unparseable.
