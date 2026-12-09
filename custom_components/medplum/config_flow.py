@@ -200,6 +200,68 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id=STEP_SERVER, data_schema=schema, errors=errors
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Reconfigure URL/credentials without losing patient config."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            base = user_input[CONF_BASE_URL].strip().rstrip("/")
+            client = MedplumClient(
+                base,
+                user_input[CONF_CLIENT_ID].strip(),
+                user_input[CONF_CLIENT_SECRET],
+                async_get_clientsession(self.hass),
+            )
+            try:
+                await client.async_get_access_token()
+                await client.async_get_patients()
+            except MedplumAuthError as err:
+                _LOGGER.warning("Medplum reconfigure auth failed: %s", err)
+                errors["base"] = "invalid_auth"
+            except MedplumError as err:
+                _LOGGER.warning("Medplum reconfigure connection failed: %s", err)
+                errors["base"] = "cannot_connect"
+            else:
+                data = dict(entry.data)
+                data[CONF_BASE_URL] = base
+                data[CONF_CLIENT_ID] = user_input[CONF_CLIENT_ID].strip()
+                data[CONF_CLIENT_SECRET] = user_input[CONF_CLIENT_SECRET]
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                return self.async_update_reload_and_abort(
+                    entry, reason="reconfigure_successful"
+                )
+
+        current = entry.data
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_BASE_URL, default=current.get(CONF_BASE_URL, "")
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.URL
+                        )
+                    ),
+                    vol.Required(
+                        CONF_CLIENT_ID, default=current.get(CONF_CLIENT_ID, "")
+                    ): str,
+                    vol.Required(
+                        CONF_CLIENT_SECRET,
+                        default=current.get(CONF_CLIENT_SECRET, ""),
+                    ): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD
+                        )
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+    
     # Step 2: discovery multi-select ------------------------------------
     async def async_step_patients(
         self, user_input: dict[str, Any] | None = None
