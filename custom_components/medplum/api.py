@@ -8,9 +8,6 @@ from typing import Any
 import aiohttp
 
 from .const import (
-    ATTR_CLIENT_ID,
-    ATTR_CLIENT_SECRET,
-    CONF_BASE_URL,
     MAX_POLL_PAGES,
     PAGE_SIZE,
 )
