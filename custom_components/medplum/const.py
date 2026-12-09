@@ -79,6 +79,7 @@ MAX_POLL_PAGES = 10  # pagination safety cap
 MED_WINDOW_DAYS = 7  # poll 7 days of administrations (spec said 24h; too narrow
 # ... for hours_since_last_dose after a quiet day). Guardrails filter to 24h
 # ... client-side; Medplum does not index `date` on MedicationAdministration.
+MAX_TEMPS_KEPT = 500
 
 # ---------------------------------------------------------------------------
 # Services
