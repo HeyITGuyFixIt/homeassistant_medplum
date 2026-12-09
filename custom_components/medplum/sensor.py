@@ -1,21 +1,7 @@
-# =============================================================================
-# FILE: custom_components/medplum/sensor.py
-# =============================================================================
-"""Sensor entities: one set per connected patient, plus per assigned med.
-
-Entity inventory (spec section 6):
-  temperature            measurement-class; LTS statistics + native graphs
-  temp_max_24h           rolling peak
-  fever_episodes         diagnostic; attributes carry the episode ledger
-  {med}_doses_24h        guardrail counter per assigned med
-  {med}_hours_since_dose spacing tracker per assigned med
-
-All read from coordinator data only; no direct API calls. Unavailable until
-the first successful poll (standard coordinator-entity behavior).
-"""
+"""Sensor entities: temperatures, episode ledger, dose guardrails."""
 from __future__ import annotations
 
-from datetime import timedelta
+import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -24,25 +10,34 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util.unit_converter import TemperatureConverter
 
 from .const import (
     ATTR_MEDICATIONS,
-    CONF_EPISODE_GAP_H,
-    CONF_FEVER_THRESHOLD,
-    DEFAULT_EPISODE_GAP_H,
-    DEFAULT_FEVER_THRESHOLD_C,
+    CONF_PATIENTS,
     DOMAIN,
+    MANUFACTURER,
+    MED_WINDOW_DAYS,
 )
-from .coordinator import MedplumCoordinator
-from .models import PatientData
+from .coordinator import MedplumDataUpdateCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+MAX_EPISODE_ATTRIBUTES = 10  # recent episodes surfaced as attributes
 
 
-def _slug(text: str) -> str:
-    return "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_")
+def _patient_device(patient_conf: dict[str, Any]) -> DeviceInfo:
+    """Device per patient — the same identifier shape button.py uses."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, patient_conf["id"])},
+        name=patient_conf.get("name", patient_conf["id"]),
+        manufacturer=MANUFACTURER,
+        model="Medplum patient",
+    )
 
 
 async def async_setup_entry(
@@ -50,198 +45,237 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Create entities from STATIC config. Dynamic re-adds happen on entry
-    reload (options change), not on poll — polls only update state."""
-    coordinator: MedplumCoordinator = entry.runtime_data
-    entities: list[SensorEntity] = []
+    """Build all sensor entities for this entry's connected patients."""
+    from . import get_runtime
 
-    for patient_conf in entry.data.get("patients") or []:
+    runtime = get_runtime(hass, entry)
+    coordinator: MedplumDataUpdateCoordinator = runtime["coordinator"]
+
+    entities: list[SensorEntity] = []
+    for patient_conf in entry.data.get(CONF_PATIENTS, []):
         pid = patient_conf["id"]
-        slug = _slug(patient_conf.get("name") or pid)
-        base = MedplumBaseEntity(coordinator, pid, slug, patient_conf.get("name") or pid)
-        entities.extend(
-            [
-                TemperatureSensor(base),
-                MaxTemp24hSensor(base),
-                FeverEpisodesSensor(base),
-            ]
-        )
-        for assignment in patient_conf.get(ATTR_MEDICATIONS) or []:
-            med_slug = _slug(assignment["key"])
-            entities.append(MedDoses24hSensor(base, assignment["key"], med_slug))
-            entities.append(HoursSinceDoseSensor(base, assignment["key"], med_slug))
+        data = coordinator.patient_data(pid) or {}
+        entities.append(TemperatureSensor(coordinator, patient_conf))
+
+        for med in coordinator.assigned_meds(patient_conf):
+            entities.append(Doses24hSensor(coordinator, patient_conf, med))
+            entities.append(HoursSinceDoseSensor(coordinator, patient_conf, med))
+
+        if "episodes" in data or True:
+            entities.append(EpisodeLedgerSensor(coordinator, patient_conf))
 
     async_add_entities(entities)
 
 
-class MedplumBaseEntity:
-    """Shared resolution helpers (composition, not inheritance: HA entities
-   multiple-inherit CoordinatorEntity + SensorEntity below; a mixin keeps the
-    MRO flat)."""
+class MedplumPatientSensor(SensorEntity):
+    """Base: coordinator-driven, attached to the patient's device.
 
-    def __init__(
-        self, coordinator: MedplumCoordinator, patient_id: str, slug: str, name: str
-    ) -> None:
-        self._coordinator = coordinator
-        self._patient_id = patient_id
-        self._slug = slug
-        self._patient_name = name
+    Subclasses inherit coordinator refresh via _attr_should_poll = False
+    and async_update_coordinator listeners.
+    """
 
-    @property
-    def _data(self) -> PatientData | None:
-        return self._coordinator.data.get(self._patient_id)
-
-    @property
-    def _threshold(self) -> float:
-        return self._coordinator.entry.options.get(
-            CONF_FEVER_THRESHOLD, DEFAULT_FEVER_THRESHOLD_C
-        )
-
-    @property
-    def _gap_hours(self) -> float:
-        return self._coordinator.entry.options.get(
-            CONF_EPISODE_GAP_H, DEFAULT_EPISODE_GAP_H
-        )
-
-    def _device(self) -> DeviceInfo:
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._patient_id)},
-            name=self._patient_name,
-            manufacturer="Medplum",
-            model="FHIR Patient",
-        )
-
-
-class MedplumSensor(CoordinatorEntity[MedplumCoordinator], SensorEntity, MedplumBaseEntity):
-    """Root for all Medplum sensors attached to one patient device."""
-
-    _attr_has_entity_name = True
     _attr_should_poll = False
 
     def __init__(
-        self, base: MedplumBaseEntity, name: str, unique_suffix: str
+        self,
+        coordinator: MedplumDataUpdateCoordinator,
+        patient_conf: dict[str, Any],
     ) -> None:
-        CoordinatorEntity.__init__(self, base._coordinator)
-        MedplumBaseEntity.__init__(
-            self, base._coordinator, base._patient_id, base._slug, base._patient_name
+        self._coordinator = coordinator
+        self._patient_conf = patient_conf
+        self._pid = patient_conf["id"]
+        self._attr_device_info = _patient_device(patient_conf)
+
+    @property
+    def available(self) -> bool:
+        return (
+            self._coordinator.last_update_success
+            and self._coordinator.patient_data(self._pid) is not None
+            and "error" not in (self._coordinator.patient_data(self._pid) or {})
         )
-        self._attr_name = name
-        self._attr_unique_id = f"{base._patient_id}_{unique_suffix}"
-        self._attr_device_info = self._device()
-        self._attr_translation_placeholders = {"patient": base._patient_name}
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self._coordinator.async_add_listener(self.async_write_ha_state)
+        )
 
 
-class TemperatureSensor(MedplumSensor):
-    """Last body-temperature reading. state_class=measurement unlocks
-    long-term statistics: the whole point vs. input_number."""
+class TemperatureSensor(MedplumPatientSensor):
+    """Latest body temperature in the configured display unit.
+
+    state_class: measurement feeds HA long-term statistics — the feature
+    that motivated moving off input_number helpers. Storage on the FHIR
+    server is always Celsius; the display unit is presentation-only.
+
+    CAVEAT (README): switching the unit setting later starts a fresh
+    statistics series. Pick once.
+    """
 
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = "°C"
-    _attr_suggested_display_precision = 1
 
-    def __init__(self, base: MedplumBaseEntity) -> None:
-        super().__init__(base, "Temperature", "temperature")
+    @property
+    def unique_id(self) -> str:
+        return f"{self._pid}_temperature"
+
+    @property
+    def entity_picture(self):  # keep none
+        return None
+
+    @property
+    def native_unit_of_measurement(self) -> str:
+        return self._coordinator.temp_display_unit
 
     @property
     def native_value(self) -> float | None:
-        return self._data.last_temp if self._data else None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        if not self._data or not self._data.last_temp_when:
-            return {}
-        return {"measured_at": self._data.last_temp_when.isoformat()}
-
-
-class MaxTemp24hSensor(MedplumSensor):
-    """Peak temperature across the rolling 24 h window."""
-
-    _attr_native_unit_of_measurement = "°C"
-    _attr_suggested_display_precision = 1
-
-    def __init__(self, base: MedplumBaseEntity) -> None:
-        super().__init__(base, "Max temperature 24h", "temp_max_24h")
-
-    @property
-    def native_value(self) -> float | None:
-        if not self._data:
+        data = self._coordinator.patient_data(self._pid) or {}
+        latest = data.get("latest")
+        if latest is None:
             return None
-        from homeassistant.util import dt as dt_util
-
-        return self._data.max_temp_since(dt_util.utcnow() - timedelta(hours=24))
-
-
-class FeverEpisodesSensor(MedplumSensor):
-    """Diagnostic sensor: count of derived episodes; ledger in attributes."""
-
-    _attr_icon = "mdi:thermometer-alert"
-
-    def __init__(self, base: MedplumBaseEntity) -> None:
-        super().__init__(base, "Fever episodes", "fever_episodes")
-
-    @property
-    def native_value(self) -> int:
-        if not self._data:
-            return 0
-        from homeassistant.util import dt as dt_util
-
-        ledger = self._data.episode_ledger(
-            self._threshold, self._gap_hours, dt_util.utcnow()
+        if self.native_unit_of_measurement == UnitOfTemperature.CELSIUS:
+            return round(latest.value_c, 2)
+        return round(
+            TemperatureConverter.convert(
+                latest.value_c,
+                UnitOfTemperature.CELSIUS,
+                UnitOfTemperature.FAHRENHEIT,
+            ),
+            2,
         )
-        return len(ledger)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        if not self._data:
-            return {}
-        from homeassistant.util import dt as dt_util
-
+        data = self._coordinator.patient_data(self._pid) or {}
+        latest = data.get("latest")
         return {
-            "threshold_c": self._threshold,
-            "gap_hours": self._gap_hours,
-            "episodes": self._data.episode_ledger(
-                self._threshold, self._gap_hours, dt_util.utcnow()
-            ),
+            "measured_at": latest.when.isoformat() if latest else None,
+            "observation_id": latest.observation_id if latest else None,
+            "value_c": round(latest.value_c, 2) if latest else None,
         }
 
 
-class MedDoses24hSensor(MedplumSensor):
-    """Doses in the last 24 h for one assigned medication."""
+class Doses24hSensor(MedplumPatientSensor):
+    """Doses of one medication in the trailing 24h — the guardrail readout.
 
-    def __init__(self, base: MedplumBaseEntity, med_key: str, med_slug: str) -> None:
-        super().__init__(base, f"{med_key.replace('_', ' ')} doses 24h", f"{med_slug}_doses_24h")
-        self._med_key = med_key
+    NO state_class: the value resets downward as doses age out, which is
+    neither MEASUREMENT-appropriate (it's a derived count) nor TOTAL
+    (resets on every dose's birthday). Statistics would corrupt; graphs,
+    if ever wanted, should use the recorder/SQL, not stats.
+    """
+
+    _attr_icon = "mdi:pill"
+
+    def __init__(
+        self,
+        coordinator: MedplumDataUpdateCoordinator,
+        patient_conf: dict[str, Any],
+        med: dict[str, Any],
+    ) -> None:
+        super().__init__(coordinator, patient_conf)
+        self._med = med
+        self._attr_unique_id = f"{self._pid}_{med['key']}_doses_24h"
 
     @property
-    def native_value(self) -> int:
-        if not self._data:
-            return 0
-        from homeassistant.util import dt as dt_util
+    def name(self) -> str:
+        return f"{self._patient_conf.get('name')} {self._med['display']} doses (24h)"
 
-        return self._data.dose_count_since(
-            self._med_key, dt_util.utcnow() - timedelta(hours=24)
-        )
+    @property
+    def native_value(self) -> int | None:
+        data = self._coordinator.patient_data(self._pid) or {}
+        doses = data.get("doses_24h", {}).get(self._med["key"])
+        return len(doses) if doses is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self._coordinator.patient_data(self._pid) or {}
+        doses = data.get("doses_24h", {}).get(self._med["key"], [])
+        cap = self._med.get("max_doses_24h")
+        return {
+            "max_per_24h": cap,
+            "cap_reached": bool(cap is not None and len(doses) >= cap),
+            "last_dose": doses[-1].when.isoformat() if doses else None,
+            "last_administration_id": doses[-1].administration_id if doses else None,
+        }
 
 
-class HoursSinceDoseSensor(MedplumSensor):
-    """Hours since the last administration of one assigned medication."""
+class HoursSinceDoseSensor(MedplumPatientSensor):
+    """Hours since the last dose of one medication (alternating-schedule aid).
+
+    NO state_class — see Doses24hSensor note; this value resets toward zero
+    on every dose and TOTAL_INCREASING would corrupt statistics.
+    """
 
     _attr_native_unit_of_measurement = "h"
+    _attr_icon = "mdi:clock-outline"
 
-    def __init__(self, base: MedplumBaseEntity, med_key: str, med_slug: str) -> None:
-        super().__init__(
-            base, f"{med_key.replace('_', ' ')} hours since dose", f"{med_slug}_hours_since"
+    def __init__(
+        self,
+        coordinator: MedplumDataUpdateCoordinator,
+        patient_conf: dict[str, Any],
+        med: dict[str, Any],
+    ) -> None:
+        super().__init__(coordinator, patient_conf)
+        self._med = med
+        self._attr_unique_id = f"{self._pid}_{self._med['key']}_hours_since_dose"
+
+    @property
+    def name(self) -> str:
+        return (
+            f"{self._patient_conf.get('name')} hours since "
+            f"{self._med['display']}"
         )
-        self._med_key = med_key
 
     @property
     def native_value(self) -> float | None:
-        if not self._data:
-            return None
         from homeassistant.util import dt as dt_util
 
+        data = self._coordinator.patient_data(self._pid) or {}
+        doses = data.get("doses_7d", {}).get(self._med["key"], [])
+        if not doses:
+            return None
         return round(
-            self._data.hours_since_last_dose(self._med_key, dt_util.utcnow()) or 0.0, 2
+            (dt_util.utcnow() - doses[-1].when).total_seconds() / 3600.0, 1
         )
 
+
+class EpisodeLedgerSensor(MedplumPatientSensor):
+    """Diagnostic sensor: the recurring-fever payoff.
+
+    State = total episodes within the polled window; attributes = the
+    most recent episodes with start/end/peak/duration/readings. Peak and
+    duration are in °C and hours regardless of the display unit — this is
+    the clinical ledger, not the dashboard gauge.
+    """
+
+    _attr_entity_category = None
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._pid}_fever_episodes"
+
+    @property
+    def icon(self) -> str:
+        return "mdi:thermometer-alert"
+
+    @property
+    def name(self) -> str:
+        return f"{self._patient_conf.get('name')} fever episodes"
+
+    @property
+    def native_value(self) -> int | None:
+        data = self._coordinator.patient_data(self._pid) or {}
+        if "episodes" not in data:
+            return None
+        return len(data["episodes"])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self._coordinator.patient_data(self._pid) or {}
+        episodes = data.get("episodes", [])
+        return {
+            "threshold_c": self._coordinator.fever_threshold_c,
+            "gap_hours": self._coordinator.episode_gap_h,
+            "recent_episodes": [
+                e.as_dict() for e in episodes[-MAX_EPISODE_ATTRIBUTES:]
+            ],
+        }
