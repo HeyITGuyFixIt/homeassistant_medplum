@@ -11,7 +11,6 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_converter import TemperatureConverter
-import homeassistant.util.dt as dt_util_ns  # noqa: F401 — kept for symmetry
 
 from .const import (
     ATTR_DEVICE_ID,
@@ -41,7 +40,6 @@ from .const import (
     SERVICE_LOG_TEMPERATURE,
     UCUM_SYSTEM,
 )
-from .exceptions_ext import ServiceValidationError  # re-export shim, see notes
 import voluptuous as vol
 
 from .api import MedplumClient, MedplumError
