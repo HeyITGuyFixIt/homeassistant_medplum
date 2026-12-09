@@ -189,6 +189,8 @@ async def log_medication_internal(
     med_conf: dict[str, Any],
     when: datetime,
     force: bool,
+    dose_value: float | None = None,
+    dose_unit: str | None = None,
 ) -> dict[str, Any]:
     """Guardrail-checked MedicationAdministration write.
 
