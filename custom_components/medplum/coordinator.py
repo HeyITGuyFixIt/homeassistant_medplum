@@ -40,6 +40,8 @@ from .const import (
     LOGGER,
     MED_PAGE_SIZE,
     RXNORM_SYSTEM,
+    CONF_TEMP_UNIT,
+    TEMP_UNIT_SYSTEM
 )
 from .models import MedDose, PatientData, TempReading, parse_instant
 
@@ -75,6 +77,11 @@ class MedplumCoordinator(DataUpdateCoordinator[dict[str, PatientData]]):
         self.entry = entry
         self.client = client
         self.episode_gap_hours: float = DEFAULT_EPISODE_GAP_H
+        self.temp_display_unit = (
+            hass.config.units.temperature_unit
+            if entry.data.get(CONF_TEMP_UNIT, TEMP_UNIT_SYSTEM) == TEMP_UNIT_SYSTEM
+            else entry.data[CONF_TEMP_UNIT]
+        )
 
     async def _async_update_data(self) -> dict[str, PatientData]:
         """Poll every connected patient. One patient's failure fails the
