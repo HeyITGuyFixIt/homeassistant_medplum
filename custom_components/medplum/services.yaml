@@ -100,8 +100,13 @@ log_medication:
         datetime: {}
     force:
       name: Override guardrail
-      description: Log even when the 24h cap or spacing floor is exceeded
+      description: Allow this dose even if the 24h cap or spacing floor is exceeded
       required: false
-      default: false
+      default: "no"
       selector:
-        boolean: {}
+        select:
+          options:
+            - label: "No — enforce guardrails"
+              value: "no"
+            - label: "Yes — log this dose anyway"
+              value: "yes"
