@@ -374,12 +374,21 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         self._redis_queue: list[str] = []
         self._redis_retained: list[dict[str, Any]] = []
         self._redis_new: list[dict[str, Any]] = []
+        self._dose_queue: list[dict[str, Any]] = []
+        self._dose_index: int = 0
+        self._dose_pending_user_id: str | None = None
 
     @property
     def entry(self):
         """Modern OptionsFlow: the entry arrives as self.config_entry."""
         return self.config_entry
 
+    def _pid_name(self, pid: str) -> str:
+        for p in self.entry.data.get(CONF_PATIENTS, []):
+            if p["id"] == pid:
+                return str(p.get("name", pid))
+        return pid
+    
     def _client_from_entry(self) -> MedplumClient:
         d = self.entry.data
         return MedplumClient(
@@ -558,19 +567,14 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
 
         if user_input is not None:
             meds = sorted(user_input.get(ATTR_MEDICATIONS, []))
-            user_id = user_input.get(ATTR_USER_ID) or None
-            new_list = []
-            for p in self.entry.data.get(CONF_PATIENTS, []):
-                if p["id"] == pid:
-                    q = dict(p)
-                    q["medications"] = [{"key": k} for k in meds]
-                    q[ATTR_USER_ID] = user_id
-                    new_list.append(q)
-                else:
-                    new_list.append(p)
-            self._edit_state = None
-            self._update_data({CONF_PATIENTS: new_list})
-            return await self.async_step_init(None)
+            existing = {m["key"]: dict(m) for m in conf.get(ATTR_MEDICATIONS, [])}
+            # Preserve stored doses for still-selected meds; strip for removed
+            self._dose_queue = [existing.get(k, {"key": k}) for k in meds]
+            self._dose_pending_user_id = user_input.get(ATTR_USER_ID) or None
+            if not self._dose_queue:
+                return await self._save_assignments(pid, [], self._dose_pending_user_id)
+            self._dose_index = 0
+            return self._show_dose_step(pid)
 
         current = [m["key"] for m in conf.get(ATTR_MEDICATIONS, [])]
         users = await self._async_user_options()
@@ -588,6 +592,84 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             ),
             description_placeholders={"patient_name": conf.get("name", pid)},
         )
+
+    def _show_dose_step(self, pid: str) -> FlowResult:
+        """Show the dose form for the current medication in the queue."""
+        med = self._dose_queue[self._dose_index]
+        catalog = effective_catalog(self.entry)
+        display = catalog.get(med["key"], {}).get(CAT_DISPLAY, med["key"])
+        return self.async_show_form(
+            step_id="dose",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        "dose_value", default=med.get("dose_value")
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.1, max=60, step=0.01,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Optional(
+                        "dose_unit", default=med.get("dose_unit") or "ml"
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value="ml", label="mL (milliliters)"),
+                                selector.SelectOptionDict(value="mg", label="mg (milligrams)"),
+                                selector.SelectOptionDict(value="tab", label="Tablet(s)"),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                }
+            ),
+            description_placeholders={
+                "patient_name": self._pid_name(pid),
+                "med_name": display,
+                "index": str(self._dose_index + 1),
+                "total": str(len(self._dose_queue)),
+            },
+        )
+
+    async def async_step_dose(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Capture one medication's per-patient dose, advance or finish."""
+        pid = self._edit_state["pid"]
+        if user_input is not None:
+            med = self._dose_queue[self._dose_index]
+            if user_input.get("dose_value") is not None:
+                med["dose_value"] = float(user_input["dose_value"])
+                med["dose_unit"] = user_input.get("dose_unit", "ml")
+            else:
+                # Blank = no stored dose → catalog default applies
+                med.pop("dose_value", None)
+                med.pop("dose_unit", None)
+            self._dose_index += 1
+            if self._dose_index < len(self._dose_queue):
+                return self._show_dose_step(pid)
+            return await self._save_assignments(
+                pid, self._dose_queue, self._dose_pending_user_id
+            )
+        return self._show_dose_step(pid)
+
+    async def _save_assignments(
+        self, pid: str, meds: list[dict[str, Any]], user_id: str | None
+    ) -> FlowResult:
+        """Persist the walked assignments and return to the menu."""
+        new_list = []
+        for p in self.entry.data.get(CONF_PATIENTS, []):
+            if p["id"] == pid:
+                q = dict(p)
+                q["medications"] = meds
+                q[ATTR_USER_ID] = user_id
+                new_list.append(q)
+            else:
+                new_list.append(p)
+        self._edit_state = None
+        self._update_data({CONF_PATIENTS: new_list})
+        return await self.async_step_init(None)
 
     # Manage medications ------------------------------------------------------
     async def async_step_manage_medications(
