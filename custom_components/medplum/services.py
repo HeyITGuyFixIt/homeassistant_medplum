@@ -177,7 +177,7 @@ async def async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -
         patient_conf.get("name"), round(value_c, 2), raw, unit,
     )
     if coordinator := runtime.get("coordinator"):
-        coordinator.async_request_refresh()
+        await coordinator.async_request_refresh()
 
 
 # ----------------------------------------------------------------------
@@ -291,7 +291,7 @@ async def log_medication_internal(
         " (guardrail overridden)" if force and verdict.refusal else "",
     )
     if coordinator := runtime.get("coordinator"):
-        coordinator.async_request_refresh()
+        await coordinator.async_request_refresh()
     return created
 
 
