@@ -603,7 +603,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             data_schema=vol.Schema(
                 {
                     vol.Optional(
-                        "dose_value", default=med.get("dose_value")
+                        "dose_value", default=med.get("dose_value") or vol.UNDEFINED
                     ): vol.Any(
                         None,
                         selector.NumberSelector(
