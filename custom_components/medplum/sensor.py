@@ -276,6 +276,8 @@ class HoursSinceDoseSensor(MedplumPatientSensor):
             "max_doses_24h": cap,
             "doses_24h": count_24h,
             "doses_remaining_24h": max(cap - count_24h, 0),
+            "prescribed_dose_value": self._med.get("dose_value"),
+            "prescribed_dose_unit": self._med.get("dose_unit"),
         }
 
         if doses:
