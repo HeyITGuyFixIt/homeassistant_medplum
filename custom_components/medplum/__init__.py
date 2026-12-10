@@ -69,9 +69,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         med_schema = vol.Schema(
             {
                 vol.Required(ATTR_DEVICE_ID): selector.DeviceSelector(
-                    selector.DeviceSelectorConfig(
-                        filter=[{"integration": DOMAIN}]
-                    )
+                    selector.DeviceSelectorConfig(filter=[{"integration": DOMAIN}])
                 ),
                 vol.Required(ATTR_MEDICATION_KEY): selector.SelectSelector(
                     selector.SelectSelectorConfig(
@@ -82,8 +80,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         mode=selector.SelectSelectorMode.DROPDOWN,
                     )
                 ),
-                vol.Optional(ATTR_EFFECTIVE_DATETIME): selector.DateTimeSelector(),
-                vol.Optional(ATTR_FORCE, default=False): selector.BooleanSelector(),
+                # UI may send explicit null for untouched optional fields;
+                # vol.Any(None, ...) accepts both absent and null.
+                vol.Optional("dose_value"): vol.Any(
+                    None,
+                    selector.NumberSelector(
+                        selector.NumberSelectorConfig(min=0.01, max=60, step=0.01)
+                    ),
+                ),
+                vol.Optional("dose_unit"): vol.Any(
+                    None,
+                    selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=[
+                                selector.SelectOptionDict(value="ml", label="mL (milliliters)"),
+                                selector.SelectOptionDict(value="mg", label="mg (milligrams)"),
+                                selector.SelectOptionDict(value="tab", label="Tablet(s)"),
+                            ],
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                ),
+                vol.Optional(ATTR_EFFECTIVE_DATETIME): vol.Any(
+                    None, selector.DateTimeSelector()
+                ),
+                # Dropdown sends "yes"/"no" strings; automations may still send true/false
+                vol.Optional(ATTR_FORCE): vol.Any(
+                    None, True, False, "yes", "no", "true", "false"
+                ),
             }
         )
     
