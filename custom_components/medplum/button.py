@@ -75,10 +75,9 @@ class MedicationLogButton(ButtonEntity):
     def device_info(self):
         return {"identifiers": {(DOMAIN, self._patient_conf["id"])}}
 
+    # async_press
     async def async_press(self) -> None:
-        med = self._coordinator.assigned_meds(self._patient_conf).get(
-            self._med["key"]
-        ) or self._med
+        med = self._coordinator.med_config(self._patient_conf, self._med["key"]) or self._med
         await log_medication_internal(
             self.hass,
             self._patient_conf,
@@ -86,12 +85,11 @@ class MedicationLogButton(ButtonEntity):
             dt_util.utcnow(),
             force=False,
         )
-
+    
+    # extra_state_attributes
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        med = self._coordinator.assigned_meds(self._patient_conf).get(
-            self._med["key"]
-        ) or self._med
+        med = self._coordinator.med_config(self._patient_conf, self._med["key"]) or self._med
         return {
             "rxnorm": med.get(CAT_RXNORM),
             "dose_value": med.get("dose_value"),
