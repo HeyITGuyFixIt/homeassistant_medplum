@@ -8,6 +8,7 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_MEDICATIONS,
@@ -75,8 +76,6 @@ class MedicationLogButton(ButtonEntity):
         return {"identifiers": {(DOMAIN, self._patient_conf["id"])}}
 
     async def async_press(self) -> None:
-        from homeassistant.util import dt as dt_util
-
         med = self._coordinator.assigned_meds(self._patient_conf).get(
             self._med["key"]
         ) or self._med
@@ -90,10 +89,13 @@ class MedicationLogButton(ButtonEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        med = self._coordinator.assigned_meds(self._patient_conf).get(
+            self._med["key"]
+        ) or self._med
         return {
-            "rxnorm": self._med.get(CAT_RXNORM),
-            "dose_value": self._med.get("dose_value"),
-            "dose_unit": self._med.get("dose_unit"),
+            "rxnorm": med.get(CAT_RXNORM),
+            "dose_value": med.get("dose_value"),
+            "dose_unit": med.get("dose_unit"),
             "patient_id": self._patient_conf["id"],
-            "medication_key": self._med["key"],
+            "medication_key": med["key"],
         }
