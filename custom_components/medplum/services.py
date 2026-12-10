@@ -183,6 +183,24 @@ async def async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -
 # ----------------------------------------------------------------------
 # Medication (shared write path)
 # ----------------------------------------------------------------------
+_DOSE_LABELS = {"ml": "mL", "mg": "mg", "tab": "tablet(s)"}
+
+
+def _dose_quantity(value: float, unit: str | None) -> tuple[str, dict[str, Any]]:
+    """Build (dose_text, FHIR Quantity) for an explicit amount."""
+    unit = (unit or "ml").lower()
+    label = _DOSE_LABELS[unit]
+    dose_text = f"{value:g} {label}"
+    if unit in ("ml", "mg"):
+        return dose_text, {
+            "value": value,
+            "unit": label,
+            "system": UCUM_SYSTEM,
+            "code": label,
+        }
+    # tablets are counts, not UCUM quantities
+    return dose_text, {"value": value}
+
 async def log_medication_internal(
     hass: HomeAssistant,
     patient_conf: dict[str, Any],
@@ -206,25 +224,19 @@ async def log_medication_internal(
             f"Medication '{med_conf.get(CAT_DISPLAY)}' has no verified RxNorm code"
         )
 
-    unit_map = {"ml": ("mL", "mL"), "mg": ("mg", "mg")}
     if dose_value is not None:
-        unit = (dose_unit or "ml").lower()
-        label = {"ml": "mL", "mg": "mg", "tab": "tablet(s)"}[unit]
-        dose_text = f"{dose_value:g} {label}"
-        if unit in unit_map:
-            ucum_code = unit_map[unit][0]
-            dose_qty = {
-                "value": dose_value,
-                "unit": ucum_code,
-                "system": UCUM_SYSTEM,
-                "code": ucum_code,
-            }
-        else:  # tablets are counts, not UCUM quantities
-            dose_qty = {"value": dose_value}
+        # Explicit call value: highest precedence (one-off overrides)
+        dose_text, dose_qty = _dose_quantity(dose_value, dose_unit)
     else:
-        dose_text = med_conf.get("dose_text") or med_conf.get(CAT_DOSE_TEXT) or "1 dose"
-        dose_qty = _parse_dose_quantity(dose_text)
-    
+        stored = med_conf.get("dose_value")
+        if stored is not None:
+            # The patient's stored, weight-based dose: the default path
+            dose_text, dose_qty = _dose_quantity(float(stored), med_conf.get("dose_unit"))
+        else:
+            # No per-patient dose configured: catalog product default
+            dose_text = med_conf.get("dose_text") or med_conf.get(CAT_DOSE_TEXT) or "1 dose"
+            dose_qty = _parse_dose_quantity(dose_text)
+
     runtime = _runtime_for_patient(hass, patient_id)
     client: MedplumClient = runtime["client"]
 
