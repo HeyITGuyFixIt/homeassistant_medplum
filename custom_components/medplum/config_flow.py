@@ -639,19 +639,9 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         pid = self._edit_state["pid"]
         if user_input is not None:
             med = self._dose_queue[self._dose_index]
-            if user_input.get("dose_value") is not None:
-                med["dose_value"] = float(user_input["dose_value"])
-                med["dose_unit"] = user_input.get("dose_unit", "ml")
-            else:
-                # Blank = no stored dose → catalog default applies
-                med.pop("dose_value", None)
-                med.pop("dose_unit", None)
+            med["dose_value"] = float(user_input["dose_value"])
+            med["dose_unit"] = user_input.get("dose_unit", "ml")
             self._dose_index += 1
-            if self._dose_index < len(self._dose_queue):
-                return self._show_dose_step(pid)
-            return await self._save_assignments(
-                pid, self._dose_queue, self._dose_pending_user_id
-            )
         return self._show_dose_step(pid)
 
     async def _save_assignments(
