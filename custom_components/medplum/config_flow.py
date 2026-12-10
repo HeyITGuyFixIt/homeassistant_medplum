@@ -602,16 +602,13 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             step_id="dose",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(
-                        "dose_value", default=med.get("dose_value") or vol.UNDEFINED
-                    ): vol.Any(
-                        None,
-                        selector.NumberSelector(
-                            selector.NumberSelectorConfig(
-                                min=0.1, max=60, step=0.01,
-                                mode=selector.NumberSelectorMode.BOX,
-                            )
-                        ),
+                    vol.Required(
+                        "dose_value", default=med.get("dose_value")
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0.1, max=60, step=0.01,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
                     ),
                     vol.Optional(
                         "dose_unit", default=med.get("dose_unit") or "ml"
