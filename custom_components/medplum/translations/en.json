@@ -132,13 +132,13 @@
             },
             "dose": {
                 "title": "Dose for {med_name}",
-                "description": "{patient_name} — medication {index} of {total}. Enter what this person actually receives per dose, or leave blank to use the product default.",
+                "description": "{patient_name} — medication {index} of {total}. Enter the amount this person actually receives per dose.",
                 "data": {
                     "dose_value": "Amount per dose",
                     "dose_unit": "Unit"
                 },
                 "data_description": {
-                    "dose_value": "Weight-based dosing from your pediatrician; blank = catalog default",
+                    "dose_value": "Required. Weight-based dosing from your pediatrician.",
                     "dose_unit": "mL for liquids; mg or tablets otherwise"
                 }
             }
