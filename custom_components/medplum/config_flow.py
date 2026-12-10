@@ -11,6 +11,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     OptionsFlow,
 )
+
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -47,6 +48,7 @@ from .const import (
     DOMAIN,
     TEMP_UNIT_SYSTEM,
 )
+from .rxnav import RxNavError, async_lookup_ndc, async_search_by_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +57,11 @@ STEP_PATIENTS = "patients"
 STEP_PATIENT = "patient"
 
 MENU_ACTIONS = ("rediscover", "edit_patient", "manage_medications", "settings")
+
+# Lookup mode selectors (Phase 2.2: NDC/name lookup)
+LOOKUP_MODE_NDC = "ndc"
+LOOKUP_MODE_NAME = "name"
+LOOKUP_MODE_MANUAL = "manual"
 
 
 # ----------------------------------------------------------------------
@@ -377,6 +384,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         self._dose_queue: list[dict[str, Any]] = []
         self._dose_index: int = 0
         self._dose_pending_user_id: str | None = None
+        self._lookup_candidates: list[dict[str, str]] = []
+        self._lookup_source: str = ""
 
     @property
     def entry(self):
@@ -685,12 +694,135 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             ),
         )
 
+    # Lookup (Phase 2.2) ----------------------------------------------------
     async def async_step_add_medication(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Add a catalog entry. RxNorm must be a verified RxCUI — look it up
-        on RxNav (by NDC from the bottle, or by name); never guess."""
+        """Entry point for adding: NDC/name lookup first, manual as escape."""
+        # Route through the lookup step; manual entry is reachable from
+        # there. Kept as a distinct step so the manage_medications menu
+        # action name ("add_medication") keeps working unchanged.
+        return await self.async_step_lookup(None)
+
+    async def async_step_lookup(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Look up a medication by NDC (off the bottle) or by name."""
         errors: dict[str, str] = {}
+        if user_input is not None:
+            mode = user_input.get("lookup_mode", LOOKUP_MODE_MANUAL)
+            session = async_get_clientsession(self.hass)
+
+            if mode == LOOKUP_MODE_NDC:
+                ndc = str(user_input.get("ndc", "")).strip()
+                if not ndc:
+                    errors["base"] = "lookup_no_input"
+                else:
+                    try:
+                        candidates = await async_lookup_ndc(session, ndc)
+                    except RxNavError as err:
+                        _LOGGER.warning("RxNav NDC lookup failed: %s", err)
+                        errors["base"] = "lookup_unavailable"
+                    else:
+                        if candidates:
+                            self._lookup_candidates = candidates
+                            self._lookup_source = LOOKUP_MODE_NDC
+                            return await self.async_step_lookup_confirm(None)
+                        errors["base"] = "lookup_no_match"
+
+            elif mode == LOOKUP_MODE_NAME:
+                name = str(user_input.get("drug_name", "")).strip()
+                if not name:
+                    errors["base"] = "lookup_no_input"
+                else:
+                    try:
+                        candidates = await async_search_by_name(session, name)
+                    except RxNavError as err:
+                        _LOGGER.warning("RxNav name search failed: %s", err)
+                        errors["base"] = "lookup_unavailable"
+                    else:
+                        if candidates:
+                            self._lookup_candidates = candidates
+                            self._lookup_source = LOOKUP_MODE_NAME
+                            return await self.async_step_lookup_confirm(None)
+                        errors["base"] = "lookup_no_match"
+
+            # LOOKUP_MODE_MANUAL or error fallthrough: keep showing the
+            # lookup form; manual entry is a separate menu-style option
+            # handled below in the form schema.
+            if mode == LOOKUP_MODE_MANUAL and not errors:
+                return await self.async_step_manual_medication(None)
+
+        schema = vol.Schema(
+            {
+                vol.Required("lookup_mode"): single_select(
+                    {
+                        LOOKUP_MODE_NDC: "By NDC (from the bottle)",
+                        LOOKUP_MODE_NAME: "By drug name",
+                        LOOKUP_MODE_MANUAL: "Enter RxCUI manually",
+                    }
+                ),
+                vol.Optional("ndc", default=""): str,
+                vol.Optional("drug_name", default=""): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="lookup", data_schema=schema, errors=errors
+        )
+
+    async def async_step_lookup_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Pick the right concept from the RxNav candidates."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            choice = user_input.get("rxcui_choice")
+            chosen = next(
+                (c for c in self._lookup_candidates if c["rxcui"] == choice), None
+            )
+            if chosen is None:
+                errors["base"] = "lookup_invalid_choice"
+            else:
+                # Prefill the manual form with the confirmed concept
+                return await self.async_step_manual_medication(
+                    {
+                        "rxcui": chosen["rxcui"],
+                        "display": chosen["name"],
+                    }
+                )
+
+        options = {}
+        for c in self._lookup_candidates:
+            label = c["name"]
+            if c["tty"]:
+                label = f"{label} ({c['tty']})"
+            # Prefix with RxCUI so duplicate names remain distinguishable
+            options[c["rxcui"]] = f"[{c['rxcui']}] {label}"
+        return self.async_show_form(
+            step_id="lookup_confirm",
+            data_schema=vol.Schema(
+                {vol.Required("rxcui_choice"): single_select(options)}
+            ),
+            errors=errors,
+            description_placeholders={
+                "count": str(len(self._lookup_candidates)),
+            },
+        )
+
+    async def async_step_manual_medication(
+        self, prefilled: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Add a catalog entry, optionally prefilled by a lookup.
+
+        This is the former async_step_add_medication body, unchanged in
+        behavior; the lookup steps route into it with rxcui + display
+        prefilled when a concept was confirmed.
+        """
+        errors: dict[str, str] = {}
+        if prefilled is None:
+            prefilled = {}
+        user_input = prefilled or None
+
         if user_input is not None:
             rxnorm = str(user_input.get(CAT_RXNORM, "")).strip()
             display = str(user_input.get(CAT_DISPLAY, "")).strip()
@@ -721,8 +853,12 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
 
         schema = vol.Schema(
             {
-                vol.Required(CAT_DISPLAY): str,
-                vol.Required(CAT_RXNORM): str,
+                vol.Required(
+                    CAT_DISPLAY, default=prefilled.get(CAT_DISPLAY, "")
+                ): str,
+                vol.Required(
+                    CAT_RXNORM, default=prefilled.get(CAT_RXNORM, "")
+                ): str,
                 vol.Optional(CAT_DOSE_TEXT, default="1 dose"): str,
                 vol.Optional(
                     CAT_MAX_DOSES_24H, default=5
@@ -737,8 +873,16 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             }
         )
         return self.async_show_form(
-            step_id="add_medication", data_schema=schema, errors=errors
+            step_id="manual_medication", data_schema=schema, errors=errors
         )
+
+    async def async_step_manual_medication_submit(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Form-submit target for the manual entry form."""
+        if user_input is not None:
+            return await self.async_step_manual_medication(user_input)
+        return await self.async_step_manual_medication(None)
 
     async def async_step_remove_medication(
         self, user_input: dict[str, Any] | None = None
