@@ -632,16 +632,17 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             },
         )
 
-    async def async_step_dose(
-        self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
-        """Capture one medication's per-patient dose, advance or finish."""
-        pid = self._edit_state["pid"]
+    async def async_step_dose(self, user_input=None):
+        pid = self._edit_state["pid"] if self._edit_state else None
+        if pid is None:
+            return self.async_abort(reason="edit_state_lost")
         if user_input is not None:
             med = self._dose_queue[self._dose_index]
             med["dose_value"] = float(user_input["dose_value"])
             med["dose_unit"] = user_input.get("dose_unit", "ml")
             self._dose_index += 1
+            if self._dose_index >= len(self._dose_queue):
+                return await self._save_assignments(pid, self._dose_queue, self._dose_pending_user_id)
         return self._show_dose_step(pid)
 
     async def _save_assignments(
