@@ -63,12 +63,6 @@ class MedicationLogButton(ButtonEntity):
             f"button.{self._slug(patient_conf.get('name', pid))}_"
             f"log_{self._slug(med['key'])}"
         )
-        self._attr_extra_state_attributes = {
-            "rxnorm": med.get(CAT_RXNORM),
-            "dose_text": med.get(CAT_DOSE_TEXT),
-            "patient_id": pid,
-            "medication_key": med["key"],
-        }
 
     @staticmethod
     def _slug(text: str) -> str:
@@ -94,6 +88,9 @@ class MedicationLogButton(ButtonEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
+            "rxnorm": self._med.get(CAT_RXNORM),
             "dose_value": self._med.get("dose_value"),
             "dose_unit": self._med.get("dose_unit"),
+            "patient_id": self._patient_conf["id"],
+            "medication_key": self._med["key"],
         }
