@@ -98,7 +98,28 @@
                     "catalog_action": "What would you like to do?"
                 }
             },
-            "add_medication": {
+            "lookup": {
+                "title": "Look up a medication",
+                "description": "Skip typing codes by hand: look up the medication on RxNav (the NIH drug database) by the NDC printed on the bottle, or by name. Choose 'Enter RxCUI manually' to skip the lookup.",
+                "data": {
+                    "lookup_mode": "How do you want to add this medication?",
+                    "ndc": "NDC (from the bottle)",
+                    "drug_name": "Drug name"
+                },
+                "data_description": {
+                    "lookup_mode": "NDC is the most reliable — it is printed on nearly every US medicine bottle.",
+                    "ndc": "Example: 0363-0897-26. Type it with or without hyphens.",
+                    "drug_name": "Example: ibuprofen 200 mg tablet. Include the strength to narrow the results."
+                }
+            },
+            "lookup_confirm": {
+                "title": "Confirm the medication",
+                "description": "RxNav found {count} match(es). Generic clinical drugs (SCD) are preferred over branded packs (BP) when both appear. Confirm the correct one:",
+                "data": {
+                    "rxcui_choice": "Medication"
+                }
+            },
+            "manual_medication": {
                 "title": "Add a custom medication",
                 "description": "The RxCUI must be verified — look it up on RxNav (rxnav.nlm.nih.gov) by the NDC printed on the bottle, or by drug name. Never guess a code.",
                 "data": {
@@ -146,7 +167,11 @@
         "error": {
             "cannot_connect": "Failed to reach Medplum.",
             "empty_rxnorm": "Enter a verified RxCUI (digits only). Look it up on RxNav — by the NDC on the bottle, or by name.",
-            "missing_display": "A display name is required."
+            "missing_display": "A display name is required.",
+            "lookup_unavailable": "RxNav could not be reached. Check your internet connection, or choose 'Enter RxCUI manually' instead.",
+            "lookup_no_match": "No medication found for that entry. Check the NDC or spelling — or choose 'Enter RxCUI manually'.",
+            "lookup_no_input": "Enter an NDC or a drug name before submitting.",
+            "lookup_invalid_choice": "That medication is no longer in the result list. Please go back and search again."
         },
         "abort": {
             "no_custom_medications": "No custom medications to remove. Built-in catalog medications ship with the integration and are managed by its updates."
