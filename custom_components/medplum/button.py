@@ -77,10 +77,13 @@ class MedicationLogButton(ButtonEntity):
     async def async_press(self) -> None:
         from homeassistant.util import dt as dt_util
 
+        med = self._coordinator.assigned_meds(self._patient_conf).get(
+            self._med["key"]
+        ) or self._med
         await log_medication_internal(
             self.hass,
             self._patient_conf,
-            self._med,
+            med,
             dt_util.utcnow(),
             force=False,
         )
