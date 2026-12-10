@@ -179,12 +179,10 @@ async def async_handle_log_temperature(hass: HomeAssistant, call: ServiceCall) -
     if coordinator := runtime.get("coordinator"):
         await coordinator.async_request_refresh()
 
-
 # ----------------------------------------------------------------------
 # Medication (shared write path)
 # ----------------------------------------------------------------------
 _DOSE_LABELS = {"ml": "mL", "mg": "mg", "tab": "tablet(s)"}
-
 
 def _dose_quantity(value: float, unit: str | None) -> tuple[str, dict[str, Any]]:
     """Build (dose_text, FHIR Quantity) for an explicit amount."""
@@ -225,17 +223,16 @@ async def log_medication_internal(
         )
 
     if dose_value is not None:
-        # Explicit call value: highest precedence (one-off overrides)
         dose_text, dose_qty = _dose_quantity(dose_value, dose_unit)
     else:
         stored = med_conf.get("dose_value")
-        if stored is not None:
-            # The patient's stored, weight-based dose: the default path
-            dose_text, dose_qty = _dose_quantity(float(stored), med_conf.get("dose_unit"))
-        else:
-            # No per-patient dose configured: catalog product default
-            dose_text = med_conf.get("dose_text") or med_conf.get(CAT_DOSE_TEXT) or "1 dose"
-            dose_qty = _parse_dose_quantity(dose_text)
+        if stored is None:
+            raise HomeAssistantError(
+                f"No dose configured for {med_conf.get(CAT_DISPLAY)} on "
+                f"{patient_conf.get('name')} — set it via Configure → "
+                f"Edit a patient's medications"
+            )
+        dose_text, dose_qty = _dose_quantity(float(stored), med_conf.get("dose_unit"))
 
     runtime = _runtime_for_patient(hass, patient_id)
     client: MedplumClient = runtime["client"]
