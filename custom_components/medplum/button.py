@@ -96,8 +96,4 @@ class MedicationLogButton(ButtonEntity):
         return {
             "dose_value": self._med.get("dose_value"),
             "dose_unit": self._med.get("dose_unit"),
-            "dose_source": (
-                "patient_stored" if self._med.get("dose_value") is not None
-                else "catalog_default"
-            ),
         }
