@@ -49,25 +49,18 @@ log_medication:
     Record a medication dose to Medplum as a FHIR MedicationAdministration.
     Enforces the patient's 24h dose cap and minimum spacing unless overridden.
   fields:
-    device:
-      name: Patient
-      description: The patient (family member) to log for
-      required: true
-      selector:
-        device:
-          filter:
-            - integration: medplum
-    medication_key:
+    target:
       name: Medication
-      description: Choose the medication (must be assigned to this patient)
+      description: >
+        The patient's medication log button — one button per assigned
+        medication (e.g. "button.elisha_log_acetaminophen_susp"). Encodes
+        both the patient and the medication; no separate patient field.
       required: true
       selector:
-        select:
-          options:
-            - label: "Acetaminophen 160 mg/5 mL suspension"
-              value: "acetaminophen_susp"
-            - label: "Ibuprofen 100 mg/5 mL suspension (20 mg/mL)"
-              value: "ibuprofen_susp"
+        entity:
+          filter:
+            - domain: button
+              integration: medplum
     dose_value:
       name: Dose amount
       description: Amount actually given — leave blank to use the patient's stored dose
