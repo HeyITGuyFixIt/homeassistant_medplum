@@ -139,8 +139,8 @@
                 }
             },
             "edit_medication": {
-                "title": "Edit a custom medication",
-                "description": "Choose the catalog entry to edit. Built-in catalog medications can't be edited — add a custom one instead.",
+                "title": "Edit a medication",
+                "description": "Choose the medication to edit. Every catalog entry — including the ones that came with the integration — is editable and removable.",
                 "data": {
                     "edit_key": "Medication"
                 }
@@ -162,7 +162,7 @@
                 }
             },
             "remove_medication": {
-                "title": "Remove custom medications",
+                "title": "Remove medications",
                 "description": "Removing an entry also removes it from every patient's assignment list.",
                 "data": {
                     "keys": "Medications to remove"
@@ -201,7 +201,7 @@
             "lookup_bad_ndc": "That doesn't look like an NDC. Enter three groups of digits separated by dashes, e.g. 0363-0897-26 or 57896-0709-16."
         },
         "abort": {
-            "no_custom_medications": "No custom medications to remove. Built-in catalog medications ship with the integration and are managed by its updates."
+            "no_medications": "No medications in the catalog. Add one first."
         }
     },
     "services": {
