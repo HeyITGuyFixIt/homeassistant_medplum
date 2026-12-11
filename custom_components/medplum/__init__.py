@@ -11,10 +11,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import MedplumClient, MedplumError
 from .const import (
+    ATTR_CATALOG,
     ATTR_DEVICE_ID,
     ATTR_EFFECTIVE_DATETIME,
     ATTR_FORCE,
     ATTR_TARGET,
+    CAT_KEY,
     CONF_BASE_URL,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
@@ -43,6 +45,14 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     user additions lived in custom_catalog. New shape: one catalog list
     in entry data, seeded from DEFAULT_CATALOG; user entries win on
     key collisions (their copies were the live truth).
+
+    The merge is IDEMPOTENT: existing catalog entries are never removed
+    or overwritten by the seed — the seed only fills gaps. An earlier
+    version of this migration rebuilt the catalog from
+    DEFAULT_CATALOG + custom_catalog on every invocation; because
+    minor_version was not persisted, a later invocation saw an empty
+    custom_catalog and silently wiped all manually added medications.
+    Merging into the current catalog makes a re-run a no-op.
     """
     version = entry.version
     minor = getattr(entry, "minor_version", 1)
@@ -58,15 +68,26 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if minor < 3:
         custom = list(data.get("custom_catalog") or [])
-        merged: dict[str, dict] = {c["key"]: dict(c) for c in DEFAULT_CATALOG}
-        merged.update({c["key"]: dict(c) for c in custom})
-        data["medication_catalog"] = list(merged.values())
+        current: dict[str, dict] = {
+            c[CAT_KEY]: dict(c) for c in data.get(ATTR_CATALOG) or []
+        }
+        # Seed fills gaps only; existing entries (including user-added
+        # meds and any edits to the seeded two) always win.
+        for c in DEFAULT_CATALOG:
+            current.setdefault(c[CAT_KEY], dict(c))
+        for c in custom:
+            current[c[CAT_KEY]] = dict(c)
+        data[ATTR_CATALOG] = list(current.values())
         data.pop("custom_catalog", None)
 
-        hass.config_entries.async_update_entry(entry, data=data)
+        # Persist the new minor version explicitly; without this the
+        # migration re-runs on every setup/reload (see docstring).
+        hass.config_entries.async_update_entry(
+            entry, data=data, minor_version=3
+        )
         _LOGGER.info(
             "Migrated Medplum entry %s to unified medication catalog "
-            "(%d entries)", entry.title, len(merged),
+            "(%d entries)", entry.title, len(current),
         )
 
     return True
