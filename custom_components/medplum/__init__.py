@@ -20,6 +20,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
+    CONF_PATIENTS,
     DEFAULT_CATALOG,
     DOMAIN,
     SERVICE_LOG_MEDICATION,
@@ -93,9 +94,51 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+def prune_stale_assignments(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop patient medication assignments whose key left the catalog.
+
+    Stale assignments previously deadlocked the edit-patient flow: the
+    edit form pre-checked the ghost keys as defaults, and multi-select
+    validation rejected them on every save ("value must be one of [...]")
+    — a state no amount of UI interaction could clear. Self-healing here
+    keeps entry data consistent: assignments are derived state; the
+    catalog is the source of truth.
+    """
+    catalog_keys = {
+        c[CAT_KEY] for c in entry.data.get(ATTR_CATALOG) or []
+    }
+    patients = entry.data.get(CONF_PATIENTS, [])
+    changed = False
+    new_patients = []
+    for p in patients:
+        meds = p.get("medications") or []
+        kept = [m for m in meds if m.get("key") in catalog_keys]
+        if len(kept) != len(meds):
+            changed = True
+            q = dict(p)
+            q["medications"] = kept
+            new_patients.append(q)
+            removed = sorted(m.get("key") for m in meds if m not in kept)
+            _LOGGER.info(
+                "Pruned stale medication assignment(s) %s from patient %s "
+                "(no longer in catalog)", ", ".join(removed),
+                p.get("name", p.get("id")),
+            )
+        else:
+            new_patients.append(p)
+    if changed:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_PATIENTS: new_patients}
+        )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up one Medplum server (one entry per server/project)."""
     hass.data.setdefault(DOMAIN, {})
+
+    # Self-heal any assignments referencing keys removed from the catalog
+    # (see prune_stale_assignments — prevents the edit-flow deadlock).
+    prune_stale_assignments(hass, entry)
 
     client = MedplumClient(
         entry.data[CONF_BASE_URL],
