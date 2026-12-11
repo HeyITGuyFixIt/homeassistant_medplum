@@ -155,6 +155,13 @@ class DoseRecord:
     when: datetime
     rxnorm: str
     administration_id: str | None = None
+    # What the administration actually recorded (FHIR dosage block).
+    # Optional + defaulted: pre-existing call sites (tests, guardrail
+    # math) construct DoseRecord(when, code, id) positionally and keep
+    # working unchanged.
+    dose_value: float | None = None
+    dose_unit: str | None = None
+    dose_text: str | None = None
 
 
 def parse_administrations(
@@ -170,7 +177,24 @@ def parse_administrations(
         code = _rxnorm_of(adm)
         if code is None:
             continue
-        doses.append(DoseRecord(when, code, adm.get("id")))
+        dosage = adm.get("dosage") or {}
+        quantity = dosage.get("dose") or {}
+        dose_value: float | None = None
+        if quantity.get("value") is not None:
+            try:
+                dose_value = float(quantity["value"])
+            except (TypeError, ValueError):
+                dose_value = None
+        doses.append(
+            DoseRecord(
+                when,
+                code,
+                adm.get("id"),
+                dose_value=dose_value,
+                dose_unit=quantity.get("unit"),
+                dose_text=dosage.get("text"),
+            )
+        )
     doses.sort(key=lambda d: d.when)
     return doses
 
