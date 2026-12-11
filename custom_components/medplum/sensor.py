@@ -29,6 +29,7 @@ from .coordinator import MedplumDataUpdateCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 MAX_EPISODE_ATTRIBUTES = 10  # recent episodes surfaced as attributes
+MAX_DOSE_HISTORY = 50  # dose log attribute entries (mirrors temp history cap)
 
 
 def _patient_device(patient_conf: dict[str, Any]) -> DeviceInfo:
@@ -216,11 +217,29 @@ class Doses24hSensor(MedplumPatientSensor):
         data = self._coordinator.patient_data(self._pid) or {}
         doses = data.get("doses_24h", {}).get(self._med["key"], [])
         cap = self._med.get("max_doses_24h")
+
+        # Dose log over the polled 7-day window, newest last — same
+        # shape philosophy as TemperatureSensor.reading_history: capped
+        # (states write full attributes on every change), machine
+        # readable, newest at the end for Fluwy `last` filters.
+        window_doses = data.get("doses_7d", {}).get(self._med["key"], [])
+        dose_history = [
+            {
+                "given_at": d.when.isoformat(),
+                "administration_id": d.administration_id,
+                "dose_text": d.dose_text,
+                "dose_value": d.dose_value,
+                "dose_unit": d.dose_unit,
+            }
+            for d in window_doses[-MAX_DOSE_HISTORY:]
+        ]
+
         return {
             "max_per_24h": cap,
             "cap_reached": bool(cap is not None and len(doses) >= cap),
             "last_dose": doses[-1].when.isoformat() if doses else None,
             "last_administration_id": doses[-1].administration_id if doses else None,
+            "dose_history": dose_history,
         }
 
 
