@@ -18,7 +18,7 @@ CONF_CLIENT_SECRET = "client_secret"
 # ---------------------------------------------------------------------------
 CONF_PATIENTS = "patients"  # list of per-patient dicts
 ATTR_MEDICATIONS = "medications"  # per-patient assigned medication list
-ATTR_CUSTOM_CATALOG = "custom_catalog"  # user-added catalog entries (delta vs defaults)
+ATTR_CATALOG = "medication_catalog"  # entry-level: the full medication catalog
 ATTR_USER_ID = "user_id"  # optional linked HA user id (nullable)
 
 # Per-patient dict shape (documented contract, consumed by coordinator):
@@ -35,7 +35,7 @@ ATTR_USER_ID = "user_id"  # optional linked HA user id (nullable)
 # }
 
 # ---------------------------------------------------------------------------
-# Catalog keys (DEFAULT_CATALOG + custom entries share this shape)
+# Catalog keys (catalog entries share this shape)
 # ---------------------------------------------------------------------------
 CAT_KEY = "key"
 CAT_RXNORM = "rxnorm"
@@ -101,7 +101,10 @@ CELSIUS_RANGE = (30.0, 45.0)
 FAHRENHEIT_RANGE = (86.0, 113.0)
 
 # ---------------------------------------------------------------------------
-# Default medication catalog
+# Default medication catalog (SEED ONLY)
+# Since 1.2.0 the catalog lives in entry data; this list seeds fresh
+# installs and migrates pre-1.2.0 entries. Entries are ordinary catalog
+# rows after seeding: editable, removable, not special.
 # Codes are VERIFIED; do not add entries with guessed RxCUIs.
 # Rule: code = Clinical Drug (SCD) concept, display = human-preferred label.
 # ---------------------------------------------------------------------------
