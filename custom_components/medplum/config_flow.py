@@ -69,6 +69,23 @@ LOOKUP_MODE_MANUAL = "manual"
 NDC_PATTERN = r"\d+-\d+-\d+"
 
 
+def prettify_drug_name(name: str) -> str:
+    """Cosmetic casing for a RxNorm concept name used as a display default.
+
+    RxNorm's concept names lowercase the ingredient words
+    ("ferrous sulfate 220 MG/ML Oral Suspension"). For a family-facing
+    catalog that reads inconsistently: capitalize purely-lowercase
+    alphabetic tokens (ingredient words), preserve tokens that are
+    already uppercase (MG, ML), and leave mixed/non-alphabetic tokens
+    (doses, 25-200, [Advil], aspirin/dipyridamole) verbatim so strengths
+    and qualifiers remain exactly as RxNav rendered them.
+    """
+    return " ".join(
+        w if w.isupper() else w.capitalize()
+        for w in name.strip().split()
+    )
+
+
 # ----------------------------------------------------------------------
 # Shared helpers
 # ----------------------------------------------------------------------
@@ -100,7 +117,7 @@ def single_select(options: dict[str, str]) -> selector.SelectSelector:
 
 
 def patient_label(patient: dict[str, Any]) -> str:
-    """Human label WITHOUT birthDate (DoB belongs in context, not identity)."""
+    """Human label WITHOUT birthDate (DoB belongs in context, not identity).""
     names = patient.get("name") or []
     if not names:
         return str(patient.get("id", "Unnamed"))
@@ -806,7 +823,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 # as field DEFAULTS only (never as a validated submission).
                 self._med_prefill = {
                     CAT_RXNORM: chosen["rxcui"],
-                    CAT_DISPLAY: chosen["name"],
+                    CAT_DISPLAY: prettify_drug_name(chosen["name"]),
                 }
                 return await self.async_step_manual_medication(None)
 
