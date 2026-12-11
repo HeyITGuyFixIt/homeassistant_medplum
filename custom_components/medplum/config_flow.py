@@ -26,7 +26,7 @@ except ImportError:
 
 from .api import MedplumAuthError, MedplumClient, MedplumError
 from .const import (
-    ATTR_CUSTOM_CATALOG,
+    ATTR_CATALOG,
     ATTR_MEDICATIONS,
     ATTR_USER_ID,
     CAT_DISPLAY,
@@ -111,13 +111,15 @@ def patient_label(patient: dict[str, Any]) -> str:
 
 
 def effective_catalog(entry) -> dict[str, dict[str, Any]]:
-    """DEFAULT_CATALOG overlaid with this entry's custom entries.
+    """The entry's medication catalog, the single source of truth.
 
-    Lives here for now; coordinator/services import it. Consolidate into
-    a util module if it grows.
+    Since 1.2.0 the catalog lives entirely in entry data (seeded from
+    DEFAULT_CATALOG at entry creation, migrated for pre-1.2.0 entries);
+    const.py's list is a seed for fresh installs only. Coordinator and
+    services consume this unchanged.
     """
-    catalog = {c[CAT_KEY]: dict(c) for c in DEFAULT_CATALOG}
-    for c in entry.data.get(ATTR_CUSTOM_CATALOG) or []:
+    catalog: dict[str, dict[str, Any]] = {}
+    for c in entry.data.get(ATTR_CATALOG) or []:
         catalog[c[CAT_KEY]] = dict(c)
     return catalog
 
@@ -146,9 +148,8 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
     """Medplum setup: server -> discover patients -> per-patient assignment."""
 
     VERSION = 1
-    MINOR_VERSION = 2  # 0.2.0: entry data gained temperature_unit +
-    # episode/threshold settings; older entries default via .get(), no
-    # migration needed.
+    MINOR_VERSION = 3  # 1.2.0: catalog unified into entry data (seeded); older
+    # entries migrate in async_migrate_entry.
 
     def __init__(self) -> None:
         self._base_url: str = ""
@@ -352,7 +353,7 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_CLIENT_ID: self._client_id,
                 CONF_CLIENT_SECRET: self._client_secret,
                 CONF_PATIENTS: self._patient_configs,
-                ATTR_CUSTOM_CATALOG: [],
+                ATTR_CATALOG: [dict(c) for c in DEFAULT_CATALOG],
                 CONF_FEVER_THRESHOLD: DEFAULT_FEVER_THRESHOLD,
                 CONF_EPISODE_GAP_H: DEFAULT_EPISODE_GAP_H,
                 CONF_TEMP_UNIT: TEMP_UNIT_SYSTEM,
@@ -368,7 +369,7 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 def effective_catalog_from_plain(catalog_list: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """DEFAULT_CATALOG is a list; convert for flow use without an entry."""
+    """A plain catalog list -> keyed dict (used before an entry exists)."""
     return {c[CAT_KEY]: dict(c) for c in catalog_list}
 
 
@@ -415,7 +416,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         )
 
     def _update_data(self, updates: dict[str, Any]) -> None:
-        """Merge into entry data; triggers the update listener (entry reload)."""
+        """Merge into entry data (async_update_entry)."""
         data = dict(self.entry.data)
         data.update(updates)
         self.hass.config_entries.async_update_entry(self.entry, data=data)
@@ -699,8 +700,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
 
         actions = {
             "add_medication": "Add a custom medication",
-            "edit_medication": "Edit a custom medication",
-            "remove_medication": "Remove a custom medication",
+            "edit_medication": "Edit a medication",
+            "remove_medication": "Remove a medication",
             "done": "Back",
         }
         return self.async_show_form(
@@ -857,12 +858,12 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                     CAT_MAX_DOSES_24H: int(user_input.get(CAT_MAX_DOSES_24H) or 5),
                     CAT_MIN_SPACING_H: int(user_input.get(CAT_MIN_SPACING_H) or 4),
                 }
-                custom = [
-                    c for c in self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
+                catalog = [
+                    c for c in self.entry.data.get(ATTR_CATALOG) or []
                     if c[CAT_KEY] != key
                 ]
-                custom.append(entry_dict)
-                self._update_data({ATTR_CUSTOM_CATALOG: custom})
+                catalog.append(entry_dict)
+                self._update_data({ATTR_CATALOG: catalog})
                 self._med_prefill = {}
                 return await self.async_step_manage_medications(None)
 
@@ -895,15 +896,15 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
     async def async_step_edit_medication(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Phase 1: pick which custom catalog entry to edit."""
-        custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
-        if not custom:
-            return self.async_abort(reason="no_custom_medications")
+        """Phase 1: pick which catalog entry to edit (any entry)."""
+        catalog = self.entry.data.get(ATTR_CATALOG) or []
+        if not catalog:
+            return self.async_abort(reason="no_medications")
         if user_input is not None:
             self._edit_med_key = user_input["edit_key"]
             return await self.async_step_edit_medication_detail(None)
 
-        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in custom}
+        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in catalog}
         return self.async_show_form(
             step_id="edit_medication",
             data_schema=vol.Schema(
@@ -916,10 +917,10 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
     ) -> FlowResult:
         """Phase 2: edit one catalog entry. The key stays immutable so
         patient assignments never orphan; everything else is editable."""
-        custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
-        current = next((c for c in custom if c[CAT_KEY] == self._edit_med_key), None)
+        catalog = self.entry.data.get(ATTR_CATALOG) or []
+        current = next((c for c in catalog if c[CAT_KEY] == self._edit_med_key), None)
         if current is None:
-            return self.async_abort(reason="no_custom_medications")
+            return self.async_abort(reason="no_medications")
 
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -948,11 +949,11 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                     or current.get(CAT_MIN_SPACING_H)
                     or 4
                 )
-                custom = [
-                    c for c in custom if c[CAT_KEY] != self._edit_med_key
+                catalog = [
+                    c for c in catalog if c[CAT_KEY] != self._edit_med_key
                 ]
-                custom.append(new_entry)
-                self._update_data({ATTR_CUSTOM_CATALOG: custom})
+                catalog.append(new_entry)
+                self._update_data({ATTR_CATALOG: catalog})
                 self._edit_med_key = None
                 return await self.async_step_manage_medications(None)
 
@@ -978,19 +979,24 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             }
         )
         return self.async_show_form(
-            step_id="edit_medication_detail", data_schema=schema, errors=errors
+            step_id="edit_medication_detail",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "med_name": current[CAT_DISPLAY],
+            },
         )
 
     async def async_step_remove_medication(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Remove custom catalog entries; prunes patient assignments using them."""
-        custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
-        if not custom:
-            return self.async_abort(reason="no_custom_medications")
+        """Remove catalog entries; prunes patient assignments using them."""
+        catalog = self.entry.data.get(ATTR_CATALOG) or []
+        if not catalog:
+            return self.async_abort(reason="no_medications")
         if user_input is not None:
             removed = set(user_input.get("keys", []))
-            custom = [c for c in custom if c[CAT_KEY] not in removed]
+            catalog = [c for c in catalog if c[CAT_KEY] not in removed]
             patients = []
             for p in self.entry.data.get(CONF_PATIENTS, []):
                 q = dict(p)
@@ -1000,13 +1006,13 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 patients.append(q)
             self._update_data(
                 {
-                    ATTR_CUSTOM_CATALOG: custom,
+                    ATTR_CATALOG: catalog,
                     CONF_PATIENTS: patients,
                 }
             )
             return await self.async_step_manage_medications(None)
 
-        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in custom}
+        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in catalog}
         return self.async_show_form(
             step_id="remove_medication",
             data_schema=vol.Schema(
