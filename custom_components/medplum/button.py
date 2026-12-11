@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.button import ButtonEntity
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.util import dt as dt_util
@@ -46,6 +47,11 @@ class MedicationLogButton(ButtonEntity):
     remember, no units to choose. Refusals raised by the shared write
     path surface in the UI (dashboard toast / automation trace), never
     silently.
+
+    Attributes mirror the medication sensor's extended set (prescription
+    details + live guardrail state) so dashboard cards can treat button
+    and sensor uniformly, and refresh via the coordinator listener — a
+    button does not update its attributes on its own.
     """
 
     _attr_has_entity_name = True
@@ -75,6 +81,13 @@ class MedicationLogButton(ButtonEntity):
     def device_info(self):
         return {"identifiers": {(DOMAIN, self._patient_conf["id"])}}
 
+    async def async_added_to_hass(self) -> None:
+        """Refresh attributes on every coordinator poll (buttons are static
+        entities otherwise — without this the guardrail numbers freeze)."""
+        self.async_on_remove(
+            self._coordinator.async_add_listener(self.async_write_ha_state)
+        )
+
     # async_press
     async def async_press(self) -> None:
         med = self._coordinator.med_config(self._patient_conf, self._med["key"]) or self._med
@@ -85,15 +98,49 @@ class MedicationLogButton(ButtonEntity):
             dt_util.utcnow(),
             force=False,
         )
-    
+
     # extra_state_attributes
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         med = self._coordinator.med_config(self._patient_conf, self._med["key"]) or self._med
-        return {
-            "rxnorm": med.get(CAT_RXNORM),
-            "dose_value": med.get("dose_value"),
-            "dose_unit": med.get("dose_unit"),
+        data = self._coordinator.patient_data(self._patient_conf["id"]) or {}
+
+        rxnorm = med.get(CAT_RXNORM)
+        spacing = float(med.get("min_spacing_h", 4))
+        cap = int(med.get("max_doses_24h", 5))
+        count_24h = len(data.get("doses_24h", {}).get(med["key"], []))
+        last = data.get("doses_7d", {}).get(med["key"], [])
+
+        attrs: dict[str, Any] = {
+            # prescription / identity (static-ish)
+            "medication": med.get(CAT_DISPLAY),
+            "rxnorm": rxnorm,
+            "dose_text": med.get(CAT_DOSE_TEXT),
+            "prescribed_dose_value": med.get("dose_value"),
+            "prescribed_dose_unit": med.get("dose_unit"),
+            "min_spacing_h": spacing,
+            "max_doses_24h": cap,
+            # live guardrail state (refreshes with coordinator)
+            "doses_24h": count_24h,
+            "doses_remaining_24h": max(cap - count_24h, 0),
             "patient_id": self._patient_conf["id"],
             "medication_key": med["key"],
         }
+
+        if last:
+            elapsed_h = (dt_util.utcnow() - last[-1].when).total_seconds() / 3600.0
+            attrs["last_dose"] = last[-1].when.isoformat()
+            attrs["hours_since_last_dose"] = round(elapsed_h, 1)
+            remaining = spacing - elapsed_h
+            attrs["hours_until_next_dose_allowed"] = round(max(remaining, 0.0), 1)
+            attrs["spacing_met"] = elapsed_h >= spacing
+            attrs["next_dose_eligible_at"] = (
+                last[-1].when + timedelta(hours=spacing)
+            ).isoformat()
+            attrs["cap_reached"] = count_24h >= cap
+        else:
+            attrs["hours_until_next_dose_allowed"] = 0.0
+            attrs["spacing_met"] = True
+            attrs["cap_reached"] = False
+
+        return attrs
