@@ -9,6 +9,7 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
@@ -16,15 +17,12 @@ from .const import (
     ATTR_DEVICE_ID,
     ATTR_EFFECTIVE_DATETIME,
     ATTR_FORCE,
-    ATTR_MEDICATIONS,
-    ATTR_MEDICATION_KEY,
+    ATTR_TARGET,
     ATTR_SOURCE_UNIT,
     ATTR_SOURCE_VALUE,
     ATTR_TEMPERATURE,
     ATTR_UNIT,
     CAT_DISPLAY,
-    CAT_DOSE_TEXT,
-    CAT_KEY,
     CAT_MAX_DOSES_24H,
     CAT_MIN_SPACING_H,
     CAT_RXNORM,
@@ -199,6 +197,7 @@ def _dose_quantity(value: float, unit: str | None) -> tuple[str, dict[str, Any]]
     # tablets are counts, not UCUM quantities
     return dose_text, {"value": value}
 
+
 async def log_medication_internal(
     hass: HomeAssistant,
     patient_conf: dict[str, Any],
@@ -304,25 +303,67 @@ async def log_medication_internal(
     return created
 
 
-async def async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) -> None:
-    """Resolve device/key, validate assignment, delegate to the shared path."""
-    patient_id = resolve_patient_id(hass, call.data[ATTR_DEVICE_ID])
-    patient_conf = find_patient_conf(hass, patient_id)
+# ----------------------------------------------------------------------
+# Target resolution (entity -> patient x medication)
+# ----------------------------------------------------------------------
+def resolve_target(
+    hass: HomeAssistant, entity_id: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Map a picked log-button entity to (patient_conf, med_conf).
 
-    key = call.data[ATTR_MEDICATION_KEY]
-    runtime = _runtime_for_patient(hass, patient_id)
-    coordinator = runtime.get("coordinator")
-    med_conf = coordinator.med_config(patient_conf, key) if coordinator else None
-    if med_conf is None:
-        assigned = ", ".join(
-            sorted(m["key"] for m in patient_conf.get(ATTR_MEDICATIONS, []))
-        ) or "(none)"
+    Button entities encode the assignment in their unique_id
+    (`{patient_id}_log_{med_key}`), created from the live catalog by
+    button.py. Validation is therefore structural: an entity can only be
+    picked if a matching button exists, and the button's patient and
+    medication configuration come straight from entry data.
+    """
+    ent_reg = er.async_get(hass)
+    entry_record = ent_reg.async_get(entity_id)
+    if entry_record is None or entry_record.platform != DOMAIN:
         raise HomeAssistantError(
-            f"'{key}' is not assigned to this patient. Assigned: {assigned}"
+            f"'{entity_id}' is not a Medplum integration entity"
+        )
+    unique_id = entry_record.unique_id or ""
+    if "_log_" not in unique_id:
+        raise HomeAssistantError(
+            f"'{entity_id}' is a Medplum entity but not a medication log button"
+        )
+    patient_id, _, med_key = unique_id.rpartition("_log_")
+    if not patient_id or not med_key:
+        raise HomeAssistantError(
+            f"Could not decode medication log button '{entity_id}'"
         )
 
+    # Find the owning entry's runtime (needed for med_config lookups that
+    # apply per-patient dose overrides).
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+        if not runtime:
+            continue
+        for conf in entry.data.get(CONF_PATIENTS, []):
+            if conf["id"] != patient_id:
+                continue
+            coordinator = runtime.get("coordinator")
+            med_conf = coordinator.med_config(conf, med_key) if coordinator else None
+            if med_conf is None:
+                raise HomeAssistantError(
+                    f"Medication '{med_key}' is no longer assigned to "
+                    f"{conf.get('name', patient_id)}"
+                )
+            return conf, med_conf
+
+    raise HomeAssistantError(
+        f"Patient behind '{entity_id}' (id {patient_id}) is no longer connected"
+    )
+
+
+async def async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Resolve the picked log-button entity, delegate to the shared path."""
+    target = call.data[ATTR_TARGET]
+    patient_conf, med_conf = resolve_target(hass, target)
+
     when = parse_effective(call.data.get(ATTR_EFFECTIVE_DATETIME))
-    
+
     dose_value = call.data.get("dose_value")
     dose_unit = call.data.get("dose_unit")
 
@@ -330,7 +371,7 @@ async def async_handle_log_medication(hass: HomeAssistant, call: ServiceCall) ->
     force = force_raw is True or (
         isinstance(force_raw, str) and force_raw.lower() == "yes"
     )
-    
+
     await log_medication_internal(
         hass, patient_conf, med_conf, when,
         force,
