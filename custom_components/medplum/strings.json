@@ -96,6 +96,9 @@
                 "title": "Medication catalog",
                 "data": {
                     "catalog_action": "What would you like to do?"
+                },
+                "data_description": {
+                    "catalog_action": "Changes take effect when you finish — the integration reloads automatically."
                 }
             },
             "lookup": {
@@ -108,7 +111,7 @@
                 },
                 "data_description": {
                     "lookup_mode": "NDC is the most reliable — it is printed on nearly every US medicine bottle.",
-                    "ndc": "Example: 0363-0897-26. Type it with or without hyphens.",
+                    "ndc": "Three groups of digits separated by dashes, e.g. 0363-0897-26 or 57896-0709-16.",
                     "drug_name": "Example: ibuprofen 200 mg tablet. Include the strength to narrow the results."
                 }
             },
@@ -132,6 +135,29 @@
                 "data_description": {
                     "display": "How your family refers to it, e.g. 'DG Health Ibuprofen 200 mg tablet'",
                     "rxnorm": "Verified RxNorm code — look it up on RxNav first",
+                    "dose_text": "Human-readable dose, e.g. '1 tablet' or '7.5 mL'"
+                }
+            },
+            "edit_medication": {
+                "title": "Edit a custom medication",
+                "description": "Choose the catalog entry to edit. Built-in catalog medications can't be edited — add a custom one instead.",
+                "data": {
+                    "edit_key": "Medication"
+                }
+            },
+            "edit_medication_detail": {
+                "title": "Edit {med_name}",
+                "description": "Changing the display name or code is safe — patient assignments follow the entry automatically. The internal key stays fixed.",
+                "data": {
+                    "display": "Display name",
+                    "rxnorm": "RxCUI",
+                    "dose_text": "Dose text",
+                    "max_doses_24h": "Max doses per 24h",
+                    "min_spacing_h": "Minimum spacing (hours)"
+                },
+                "data_description": {
+                    "display": "How your family refers to it",
+                    "rxnorm": "Verified RxNorm code — from a lookup or RxNav directly",
                     "dose_text": "Human-readable dose, e.g. '1 tablet' or '7.5 mL'"
                 }
             },
@@ -171,7 +197,8 @@
             "lookup_unavailable": "RxNav could not be reached. Check your internet connection, or choose 'Enter RxCUI manually' instead.",
             "lookup_no_match": "No medication found for that entry. Check the NDC or spelling — or choose 'Enter RxCUI manually'.",
             "lookup_no_input": "Enter an NDC or a drug name before submitting.",
-            "lookup_invalid_choice": "That medication is no longer in the result list. Please go back and search again."
+            "lookup_invalid_choice": "That medication is no longer in the result list. Please go back and search again.",
+            "lookup_bad_ndc": "That doesn't look like an NDC. Enter three groups of digits separated by dashes, e.g. 0363-0897-26 or 57896-0709-16."
         },
         "abort": {
             "no_custom_medications": "No custom medications to remove. Built-in catalog medications ship with the integration and are managed by its updates."
