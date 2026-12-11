@@ -63,6 +63,11 @@ LOOKUP_MODE_NDC = "ndc"
 LOOKUP_MODE_NAME = "name"
 LOOKUP_MODE_MANUAL = "manual"
 
+# NDC shape: three digit groups separated by dashes. Segment widths vary
+# by FDA configuration (4-4-2, 5-3-2, 5-4-2, ...), so validate the shape,
+# not fixed widths.
+NDC_PATTERN = r"\d+-\d+-\d+"
+
 
 # ----------------------------------------------------------------------
 # Shared helpers
@@ -386,6 +391,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         self._dose_pending_user_id: str | None = None
         self._lookup_candidates: list[dict[str, str]] = []
         self._lookup_source: str = ""
+        self._med_prefill: dict[str, str] = {}
+        self._edit_med_key: str | None = None
 
     @property
     def entry(self):
@@ -444,6 +451,14 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         if user_input is not None:
             action = user_input.get("next_action", "done")
             if action == "done":
+                if self._med_prefill or self._edit_med_key:
+                    # Catalog or patient assignments changed while this
+                    # options flow was open — schedule a reload so the
+                    # coordinator/services/buttons pick up the new state.
+                    er = self.config_entry
+                    self.hass.async_create_task(
+                        self.hass.config_entries.async_reload(er.entry_id)
+                    )
                 return self.async_create_entry(title="", data={})
             return await getattr(self, f"async_step_{action}")()
 
@@ -684,6 +699,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
 
         actions = {
             "add_medication": "Add a custom medication",
+            "edit_medication": "Edit a custom medication",
             "remove_medication": "Remove a custom medication",
             "done": "Back",
         }
@@ -717,6 +733,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 ndc = str(user_input.get("ndc", "")).strip()
                 if not ndc:
                     errors["base"] = "lookup_no_input"
+                elif not re.fullmatch(NDC_PATTERN, ndc):
+                    errors["base"] = "lookup_bad_ndc"
                 else:
                     try:
                         candidates = await async_lookup_ndc(session, ndc)
@@ -783,13 +801,13 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             if chosen is None:
                 errors["base"] = "lookup_invalid_choice"
             else:
-                # Prefill the manual form with the confirmed concept
-                return await self.async_step_manual_medication(
-                    {
-                        "rxcui": chosen["rxcui"],
-                        "display": chosen["name"],
-                    }
-                )
+                # Store prefill in flow state; the manual form renders it
+                # as field DEFAULTS only (never as a validated submission).
+                self._med_prefill = {
+                    CAT_RXNORM: chosen["rxcui"],
+                    CAT_DISPLAY: chosen["name"],
+                }
+                return await self.async_step_manual_medication(None)
 
         options = {}
         for c in self._lookup_candidates:
@@ -810,19 +828,15 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         )
 
     async def async_step_manual_medication(
-        self, prefilled: dict[str, Any] | None = None
+        self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Add a catalog entry, optionally prefilled by a lookup.
 
-        This is the former async_step_add_medication body, unchanged in
-        behavior; the lookup steps route into it with rxcui + display
-        prefilled when a concept was confirmed.
+        user_input=None means "show the form" (rendering any stored
+        prefill from the lookup path as field defaults). A real form
+        submission arrives here as user_input and is validated and saved.
         """
         errors: dict[str, str] = {}
-        if prefilled is None:
-            prefilled = {}
-        user_input = prefilled or None
-
         if user_input is not None:
             rxnorm = str(user_input.get(CAT_RXNORM, "")).strip()
             display = str(user_input.get(CAT_DISPLAY, "")).strip()
@@ -849,15 +863,16 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 ]
                 custom.append(entry_dict)
                 self._update_data({ATTR_CUSTOM_CATALOG: custom})
+                self._med_prefill = {}
                 return await self.async_step_manage_medications(None)
 
         schema = vol.Schema(
             {
                 vol.Required(
-                    CAT_DISPLAY, default=prefilled.get(CAT_DISPLAY, "")
+                    CAT_DISPLAY, default=self._med_prefill.get(CAT_DISPLAY, "")
                 ): str,
                 vol.Required(
-                    CAT_RXNORM, default=prefilled.get(CAT_RXNORM, "")
+                    CAT_RXNORM, default=self._med_prefill.get(CAT_RXNORM, "")
                 ): str,
                 vol.Optional(CAT_DOSE_TEXT, default="1 dose"): str,
                 vol.Optional(
@@ -876,13 +891,95 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             step_id="manual_medication", data_schema=schema, errors=errors
         )
 
-    async def async_step_manual_medication_submit(
+    # Edit medication (Phase 2.2 review round) -------------------------
+    async def async_step_edit_medication(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Form-submit target for the manual entry form."""
+        """Phase 1: pick which custom catalog entry to edit."""
+        custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
+        if not custom:
+            return self.async_abort(reason="no_custom_medications")
         if user_input is not None:
-            return await self.async_step_manual_medication(user_input)
-        return await self.async_step_manual_medication(None)
+            self._edit_med_key = user_input["edit_key"]
+            return await self.async_step_edit_medication_detail(None)
+
+        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in custom}
+        return self.async_show_form(
+            step_id="edit_medication",
+            data_schema=vol.Schema(
+                {vol.Required("edit_key"): single_select(options)}
+            ),
+        )
+
+    async def async_step_edit_medication_detail(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Phase 2: edit one catalog entry. The key stays immutable so
+        patient assignments never orphan; everything else is editable."""
+        custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
+        current = next((c for c in custom if c[CAT_KEY] == self._edit_med_key), None)
+        if current is None:
+            return self.async_abort(reason="no_custom_medications")
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            rxnorm = str(user_input.get(CAT_RXNORM, "")).strip()
+            display = str(user_input.get(CAT_DISPLAY, "")).strip()
+            if not rxnorm.isdigit():
+                errors[CAT_RXNORM] = "empty_rxnorm"
+            elif not display:
+                errors[CAT_DISPLAY] = "missing_display"
+            else:
+                new_entry = dict(current)
+                new_entry[CAT_RXNORM] = rxnorm
+                new_entry[CAT_DISPLAY] = display
+                new_entry[CAT_DOSE_TEXT] = (
+                    str(user_input.get(CAT_DOSE_TEXT, "")).strip()
+                    or current.get(CAT_DOSE_TEXT)
+                    or "1 dose"
+                )
+                new_entry[CAT_MAX_DOSES_24H] = int(
+                    user_input.get(CAT_MAX_DOSES_24H)
+                    or current.get(CAT_MAX_DOSES_24H)
+                    or 5
+                )
+                new_entry[CAT_MIN_SPACING_H] = int(
+                    user_input.get(CAT_MIN_SPACING_H)
+                    or current.get(CAT_MIN_SPACING_H)
+                    or 4
+                )
+                custom = [
+                    c for c in custom if c[CAT_KEY] != self._edit_med_key
+                ]
+                custom.append(new_entry)
+                self._update_data({ATTR_CUSTOM_CATALOG: custom})
+                self._edit_med_key = None
+                return await self.async_step_manage_medications(None)
+
+        schema = vol.Schema(
+            {
+                vol.Required(CAT_DISPLAY, default=current[CAT_DISPLAY]): str,
+                vol.Required(CAT_RXNORM, default=current[CAT_RXNORM]): str,
+                vol.Optional(
+                    CAT_DOSE_TEXT, default=current.get(CAT_DOSE_TEXT, "1 dose")
+                ): str,
+                vol.Optional(
+                    CAT_MAX_DOSES_24H,
+                    default=current.get(CAT_MAX_DOSES_24H, 5),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=1, max=24, step=1)
+                ),
+                vol.Optional(
+                    CAT_MIN_SPACING_H,
+                    default=current.get(CAT_MIN_SPACING_H, 4),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=0, max=24, step=1)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="edit_medication_detail", data_schema=schema, errors=errors
+        )
 
     async def async_step_remove_medication(
         self, user_input: dict[str, Any] | None = None
