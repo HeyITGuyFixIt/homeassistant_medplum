@@ -117,7 +117,7 @@ def single_select(options: dict[str, str]) -> selector.SelectSelector:
 
 
 def patient_label(patient: dict[str, Any]) -> str:
-    """Human label WITHOUT birthDate (DoB belongs in context, not identity).""
+    """Human label WITHOUT birthDate (DoB belongs in context, not identity)."""
     names = patient.get("name") or []
     if not names:
         return str(patient.get("id", "Unnamed"))
