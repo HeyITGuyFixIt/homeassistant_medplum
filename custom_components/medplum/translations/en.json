@@ -219,9 +219,8 @@
             "name": "Log medication",
             "description": "Record a medication dose to Medplum as a FHIR MedicationAdministration. Enforces dose caps and spacing unless overridden.",
             "fields": {
-                "device": { "name": "Patient", "description": "The patient (family member) to log for." },
-                "medication_key": { "name": "Medication", "description": "Choose the medication (must be assigned to this patient)." },
-                "effective_datetime": { "name": "Given at", "description": "When the dose was given (leave blank for Now)." },
+                "target": { "name": "Medication", "description": "The medication log button — one button per assigned medication. It encodes both the patient and the medication." },
+                "effective_datetime": { "name": "Given at", "description": "When the dose was given (leave blank for now)." },
                 "force": { "name": "Override guardrail", "description": "Log even when the 24h cap or spacing floor is exceeded." }
             }
         }
