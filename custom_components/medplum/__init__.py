@@ -10,17 +10,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import MedplumClient, MedplumError
-from .config_flow import effective_catalog
 from .const import (
-    ATTR_CATALOG,
     ATTR_DEVICE_ID,
     ATTR_EFFECTIVE_DATETIME,
     ATTR_FORCE,
-    ATTR_MEDICATIONS,
-    ATTR_MEDICATION_KEY,
-    CAT_DISPLAY,
-    CAT_KEY,
-    CAT_RXNORM,
+    ATTR_TARGET,
     CONF_BASE_URL,
     CONF_CLIENT_ID,
     CONF_CLIENT_SECRET,
@@ -96,33 +90,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # -- Service registration --------------------------------------------
-    # Rebuilt on EVERY entry setup: the log_medication schema embeds the
-    # current catalog in its picker, so it must refresh whenever the
-    # catalog changes (entry setup runs after every reload — including
-    # the one the options flow schedules on Done).
-    #
-    # log_temperature's handler is idempotent to re-register; it has no
-    # catalog-dependent state, so it re-registers alongside for symmetry.
-    med_options: dict[str, str] = {}
-    for e in hass.config_entries.async_entries(DOMAIN):
-        for key, med in effective_catalog(e).items():
-            if med.get(CAT_RXNORM):  # uncoded meds are never selectable
-                med_options.setdefault(key, med[CAT_DISPLAY])
-
+    # Rebuilt on EVERY entry setup. log_medication targets a picked
+    # medication log-button entity, so the schema itself is static — but
+    # re-registering keeps both services in sync with any future
+    # schema-driven behavior, and is harmless. The dynamic catalog lives
+    # in the button entities themselves; nothing here enumerates meds.
     med_schema = vol.Schema(
         {
-            vol.Required(ATTR_DEVICE_ID): selector.DeviceSelector(
-                selector.DeviceSelectorConfig(filter=[{"integration": DOMAIN}])
-            ),
-            vol.Required(ATTR_MEDICATION_KEY): selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=[
-                        selector.SelectOptionDict(value=k, label=v)
-                        for k, v in sorted(med_options.items())
-                    ],
-                    mode=selector.SelectSelectorMode.DROPDOWN,
-                )
-            ),
+            vol.Required(ATTR_TARGET): str,
             # UI may send explicit null for untouched optional fields;
             # vol.Any(None, ...) accepts both absent and null.
             vol.Optional("dose_value"): vol.Any(
