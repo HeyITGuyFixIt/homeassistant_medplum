@@ -56,7 +56,7 @@ STEP_SERVER = "server"
 STEP_PATIENTS = "patients"
 STEP_PATIENT = "patient"
 
-MENU_ACTIONS = ("rediscover", "edit_patient", "manage_medications", "settings")
+MENU_ACTIONS = ("create_patient", "rediscover", "edit_patient", "manage_medications", "settings")
 
 # Lookup mode selectors (Phase 2.2: NDC/name lookup)
 LOOKUP_MODE_NDC = "ndc"
@@ -412,6 +412,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         self._med_prefill: dict[str, str] = {}
         self._edit_med_key: str | None = None
         self._dirty: bool = False  # entry data mutated: reload on Done
+        self._np: dict[str, str] = {}
+        self._dup_matches: list[dict[str, Any]] = []
 
     @property
     def entry(self):
@@ -493,6 +495,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             return await getattr(self, f"async_step_{action}")()
 
         actions = {
+            "create_patient": "Add a patient (create in Medplum)",
             "rediscover": "Discover patients",
             "edit_patient": "Edit a patient's medications",
             "manage_medications": "Manage medication catalog",
@@ -590,6 +593,149 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 "patient_dob": self._dobs.get(pid) or "unknown",
                 "remaining": str(len(self._redis_queue)),
             },
+        )
+
+    # Patient creation (Phase 2.3) ----------------------------------------
+    def _create_patient_schema(self) -> vol.Schema:
+        np = self._np
+        return vol.Schema(
+            {
+                vol.Required("given", default=np.get("given", "")): str,
+                vol.Required("family", default=np.get("family", "")): str,
+                vol.Required("birth_date", default=np.get("birth_date", "")): selector.DateSelector(
+                    selector.DateSelectorConfig()
+                ),
+                vol.Optional("gender", default=np.get("gender", "")): single_select(
+                    {
+                        "": "Unspecified",
+                        "female": "Female",
+                        "male": "Male",
+                        "other": "Other",
+                    }
+                ),
+            }
+        )
+
+    async def async_step_create_patient(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Step 1: capture the identity. Friction is deliberate — patient
+        creation is an identity operation like medication codes."""
+        if user_input is not None:
+            bd = user_input.get("birth_date")
+            self._np = {
+                "given": str(user_input["given"]).strip(),
+                "family": str(user_input["family"]).strip(),
+                "birth_date": str(getattr(bd, "isoformat", lambda: bd)()),
+                "gender": str(user_input.get("gender") or "").strip(),
+            }
+            return await self.async_step_create_patient_check(None)
+        return self.async_show_form(
+            step_id="create_patient",
+            data_schema=self._create_patient_schema(),
+        )
+
+    async def async_step_create_patient_check(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Step 2: MANDATORY duplicate check before any POST.
+
+        `Patient?name={family}&birthdate={dob}`; a build that does not
+        index `birthdate` on Patient degrades to a name search with the
+        birth date re-checked client-side (standing rule: assume a search
+        parameter is not indexed until probed).
+        """
+        if user_input is not None:
+            if user_input.get("confirm_create") == "create":
+                return await self._async_create_patient()
+            self._np = {}
+            self._dup_matches = []
+            return await self.async_step_init(None)
+
+        np = self._np
+        client = self._client_from_entry()
+        params: dict[str, str] = {"name": np["family"], "_count": "50"}
+        try:
+            try:
+                entries = await client.async_search(
+                    "Patient", {**params, "birthdate": np["birth_date"]}
+                )
+            except MedplumError:
+                # Unindexed-parameter 400s land here (the `date` lesson);
+                # fall back to name search and re-filter client-side.
+                entries = await client.async_search("Patient", params)
+            self._dup_matches = [
+                e["resource"]
+                for e in entries
+                if (e.get("resource") or {}).get("birthDate") == np["birth_date"]
+            ]
+        except (MedplumAuthError, MedplumError) as err:
+            _LOGGER.warning("Medplum duplicate check failed: %s", err)
+            return self.async_show_form(
+                step_id="create_patient",
+                data_schema=self._create_patient_schema(),
+                errors={"base": "cannot_connect"},
+            )
+
+        if not self._dup_matches:
+            # Clean check — nothing matches; create without a dialog
+            return await self._async_create_patient()
+
+        return self.async_show_form(
+            step_id="create_patient_check",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("confirm_create"): single_select(
+                        {
+                            "cancel": "Cancel — do not create",
+                            "create": "Create anyway",
+                        }
+                    )
+                }
+            ),
+            description_placeholders={
+                "count": str(len(self._dup_matches)),
+                "matches": "; ".join(
+                    patient_label(m) for m in self._dup_matches
+                ),
+            },
+        )
+
+    async def _async_create_patient(self) -> FlowResult:
+        """POST the Patient. Deposits to the disconnected pool on purpose:
+        assignment runs through the existing Discover + Edit paths, never
+        chained onto creation."""
+        client = self._client_from_entry()
+        np = self._np
+        payload: dict[str, Any] = {
+            "resourceType": "Patient",
+            "name": [{"family": np["family"], "given": [np["given"]]}],
+            "birthDate": np["birth_date"],
+        }
+        if np["gender"]:
+            payload["gender"] = np["gender"]
+        try:
+            created = await client.async_create("Patient", payload)
+        except MedplumError as err:
+            _LOGGER.warning("Medplum patient creation failed: %s", err)
+            return self.async_show_form(
+                step_id="create_patient",
+                data_schema=self._create_patient_schema(),
+                errors={"base": "create_failed"},
+            )
+        created_id = str(created.get("id", ""))
+        label = f"{np['given']} {np['family']}".strip()
+        self._np = {}
+        self._dup_matches = []
+        _LOGGER.info(
+            "Created Medplum patient %s (%s) — deposited to the "
+            "disconnected pool, not connected",
+            label,
+            created_id,
+        )
+        return self.async_abort(
+            reason="patient_created",
+            description_placeholders={"patient": label, "id": created_id},
         )
 
     # Edit patient ---------------------------------------------------------

@@ -95,6 +95,19 @@ ATTR_FORCE = "force"
 ATTR_SOURCE_VALUE = "original_value"  # Logbook audit: what the caller typed
 ATTR_SOURCE_UNIT = "original_unit"
 
+# ---------------------------------------------------------------------------
+# Resource amendment / soft-delete (Phase 2.3)
+# ---------------------------------------------------------------------------
+SERVICE_UPDATE_RESOURCE = "update_resource"
+ATTR_RESOURCE_TYPE = "resource_type"
+ATTR_RESOURCE_ID = "resource_id"
+ATTR_ACTION = "action"
+ACTION_AMEND = "amend"
+ACTION_SOFT_DELETE = "soft_delete"
+ATTR_VALUE = "value"  # amended Observation value (stored unit preserved)
+ATTR_DOSE_VALUE = "dose_value"  # amended MedicationAdministration amount
+ATTR_DOSE_UNIT = "dose_unit"  # amended dose unit: ml | mg | tab
+
 # Plausibility ranges per service-call unit (enforced live in the handler;
 # the static selector bounds 30-115 are only a typo net)
 CELSIUS_RANGE = (30.0, 45.0)

@@ -25,6 +25,13 @@ from .const import (
     DOMAIN,
     SERVICE_LOG_MEDICATION,
     SERVICE_LOG_TEMPERATURE,
+    SERVICE_UPDATE_RESOURCE,
+    ATTR_RESOURCE_TYPE,
+    ATTR_RESOURCE_ID,
+    ATTR_ACTION,
+    ATTR_VALUE,
+    ATTR_DOSE_VALUE,
+    ATTR_DOSE_UNIT,
 )
 from .coordinator import MedplumDataUpdateCoordinator
 from . import services as svc
@@ -207,9 +214,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.exception("log_medication failed")
             raise
 
+    update_schema = vol.Schema(
+        {
+            vol.Required(ATTR_RESOURCE_TYPE): vol.In(
+                ("Observation", "MedicationAdministration")
+            ),
+            vol.Required(ATTR_RESOURCE_ID): str,
+            vol.Optional(ATTR_ACTION): vol.Any(None, "amend", "soft_delete"),
+            vol.Optional(ATTR_VALUE): vol.Any(None, float, int),
+            vol.Optional(ATTR_DOSE_VALUE): vol.Any(None, float, int),
+            vol.Optional(ATTR_DOSE_UNIT): vol.Any(None, "ml", "mg", "tab"),
+            vol.Optional(ATTR_EFFECTIVE_DATETIME): vol.Any(
+                None, selector.DateTimeSelector()
+            ),
+        }
+    )
+
+    async def _handle_update(call):
+        try:
+            await svc.async_handle_update_resource(hass, call)
+        except Exception:
+            _LOGGER.exception("update_resource failed")
+            raise
+
     hass.services.async_register(DOMAIN, SERVICE_LOG_TEMPERATURE, _handle_temp)
     hass.services.async_register(
         DOMAIN, SERVICE_LOG_MEDICATION, _handle_med, schema=med_schema
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_UPDATE_RESOURCE, _handle_update, schema=update_schema
     )
 
     return True
@@ -221,6 +254,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.config_entries.async_entries(DOMAIN):
-            for name in (SERVICE_LOG_TEMPERATURE, SERVICE_LOG_MEDICATION):
+            for name in (SERVICE_LOG_TEMPERATURE, SERVICE_LOG_MEDICATION, SERVICE_UPDATE_RESOURCE):
                 hass.services.async_remove(DOMAIN, name)
     return unload_ok

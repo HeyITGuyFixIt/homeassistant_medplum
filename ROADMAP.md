@@ -2,7 +2,7 @@
 
 Vision: a complete way to manage a household's medical data directly in Home Assistant, with Medplum as the source of truth and HA as the cockpit.
 
-Status: **v1.2.0 released.** Phases 2.1 (per-patient dosing, 1.1.0) and 2.2 (NDC medication lookup, 1.2.0 — PR #1) are shipped and behaviorally verified. Next up: **2.3 small wins (1.3.0)**. Release cadence: each Phase 2 subitem lands as one minor — **1.3.0 = 2.3 small wins, 1.4.0 = 2.4 Bot/webhook push, 1.5.0 = 2.5 inventory, and so on.** Semver note: 1.x implies entry-data/schema backward compatibility; breaking changes become 2.0.0 territory (matters if/when published to Marketplace).
+Status: **v1.2.0 released.** Phases 2.1 (per-patient dosing, 1.1.0) and 2.2 (NDC medication lookup, 1.2.0 — PR #1) are shipped and behaviorally verified. In progress: **2.3 small wins (1.3.0)** — branch `feature/1.3.0-small-wins` (PR #2): `medplum.update_resource` (amend + soft-delete via `entered-in-error`) and options-flow patient creation with a mandatory duplicate check. Release cadence: each Phase 2 subitem lands as one minor — **1.3.0 = 2.3 small wins, 1.4.0 = 2.4 Bot/webhook push, 1.5.0 = 2.5 inventory, and so on.** Semver note: 1.x implies entry-data/schema backward compatibility; breaking changes become 2.0.0 territory (matters if/when published to Marketplace).
 
 ---
 

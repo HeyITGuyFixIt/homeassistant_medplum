@@ -36,6 +36,14 @@ from .const import (
     RXNORM_SYSTEM,
     SERVICE_LOG_MEDICATION,
     SERVICE_LOG_TEMPERATURE,
+    ATTR_RESOURCE_TYPE,
+    ATTR_RESOURCE_ID,
+    ATTR_ACTION,
+    ACTION_AMEND,
+    ACTION_SOFT_DELETE,
+    ATTR_VALUE,
+    ATTR_DOSE_VALUE,
+    ATTR_DOSE_UNIT,
     UCUM_SYSTEM,
 )
 import voluptuous as vol
@@ -301,6 +309,138 @@ async def log_medication_internal(
     if coordinator := runtime.get("coordinator"):
         await coordinator.async_request_refresh()
     return created
+
+
+# ----------------------------------------------------------------------
+# Resource amendment / soft-delete (Phase 2.3)
+# ----------------------------------------------------------------------
+async def async_handle_update_resource(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Amend or soft-delete an existing Observation/MedicationAdministration.
+
+    Amend = GET the current resource, patch the provided fields, PUT the
+    whole thing — Medplum's FHIR versioning keeps every prior revision
+    automatically, so an amended temperature still has its full history.
+    Soft-delete marks the resource 'entered-in-error': the cleanup path
+    for test dupes. Nothing here hard-deletes.
+
+    The device picks the patient; the resource's subject must match, so a
+    typo'd ID can never modify another family member's record.
+    """
+    patient_id = resolve_patient_id(hass, call.data[ATTR_DEVICE_ID])
+    resource_type = str(call.data[ATTR_RESOURCE_TYPE])
+    resource_id = str(call.data[ATTR_RESOURCE_ID]).strip()
+    action = str(call.data.get(ATTR_ACTION) or ACTION_AMEND)
+    if action not in (ACTION_AMEND, ACTION_SOFT_DELETE):
+        raise HomeAssistantError(
+            f"Unknown action '{action}' — use amend or soft_delete"
+        )
+    if resource_type not in ("Observation", "MedicationAdministration"):
+        raise HomeAssistantError(
+            "update_resource supports Observation and MedicationAdministration "
+            f"only, not {resource_type}"
+        )
+
+    runtime = _runtime_for_patient(hass, patient_id)
+    client: MedplumClient = runtime["client"]
+
+    try:
+        current = await client.async_read(resource_type, resource_id)
+    except MedplumError as err:
+        raise HomeAssistantError(
+            f"Could not read {resource_type}/{resource_id}: {err}"
+        ) from err
+    if not current:
+        raise HomeAssistantError(
+            f"{resource_type}/{resource_id} not found — the resource ID is "
+            "captured in the Logbook event (observation_id / "
+            "administration_id) when the reading or dose is logged"
+        )
+
+    subject_ref = ((current.get("subject") or {}).get("reference")) or ""
+    if subject_ref != f"Patient/{patient_id}":
+        raise HomeAssistantError(
+            f"{resource_type}/{resource_id} belongs to "
+            f"{subject_ref or 'no subject'} — refusing to modify another "
+            "patient's record with this device"
+        )
+
+    updated = dict(current)
+
+    if action == ACTION_SOFT_DELETE:
+        updated["status"] = "entered-in-error"
+    else:  # amend
+        if resource_type == "Observation":
+            vq = current.get("valueQuantity")
+            if vq is None:
+                raise HomeAssistantError(
+                    "This Observation has no valueQuantity to amend — "
+                    "soft-delete it and re-log instead"
+                )
+            vq = dict(vq)
+            new_val = call.data.get(ATTR_VALUE)
+            if new_val is not None:
+                vq["value"] = float(new_val)
+            updated["valueQuantity"] = vq
+        else:  # MedicationAdministration
+            dosage = dict(current.get("dosage") or {})
+            dose_val = call.data.get(ATTR_DOSE_VALUE)
+            dose_unit = call.data.get(ATTR_DOSE_UNIT)
+            if dose_val is not None or dose_unit is not None:
+                dq = dict(dosage.get("dose") or {})
+                if dq.get("value") is None and dose_val is None:
+                    raise HomeAssistantError(
+                        "This administration stores no dose amount — "
+                        "provide dose_value to amend it"
+                    )
+                if dose_val is not None:
+                    dq["value"] = float(dose_val)
+                if dose_unit is not None:
+                    unit = str(dose_unit).lower()
+                    label = _DOSE_LABELS.get(unit)
+                    if label is None:
+                        raise HomeAssistantError(
+                            f"Unknown dose unit '{dose_unit}' — use ml, mg or tab"
+                        )
+                    if unit in ("ml", "mg"):
+                        dq["unit"] = label
+                        dq["system"] = UCUM_SYSTEM
+                        dq["code"] = label
+                    else:
+                        # tablets are counts, not UCUM quantities
+                        dq.pop("unit", None)
+                        dq.pop("system", None)
+                        dq.pop("code", None)
+                dosage["dose"] = dq
+                updated["dosage"] = dosage
+
+    when_raw = call.data.get(ATTR_EFFECTIVE_DATETIME)
+    if when_raw is not None:
+        updated["effectiveDateTime"] = parse_effective(when_raw).isoformat()
+
+    try:
+        await client.async_update(resource_type, resource_id, updated)
+    except MedplumError as err:
+        raise HomeAssistantError(f"Medplum rejected the {action}: {err}") from err
+
+    patient_conf = find_patient_conf(hass, patient_id)
+    hass.bus.async_fire(
+        "medplum_resource_updated",
+        {
+            "patient": patient_conf.get("name", patient_id),
+            "resource_type": resource_type,
+            "resource_id": resource_id,
+            "action": action,
+        },
+    )
+    _LOGGER.info(
+        "%s %s/%s (patient %s)",
+        "Soft-deleted" if action == ACTION_SOFT_DELETE else "Amended",
+        resource_type,
+        resource_id,
+        patient_conf.get("name", patient_id),
+    )
+    if coordinator := runtime.get("coordinator"):
+        await coordinator.async_request_refresh()
 
 
 # ----------------------------------------------------------------------

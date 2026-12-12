@@ -188,6 +188,26 @@
                     "dose_value": "Required. Weight-based dosing from your pediatrician.",
                     "dose_unit": "mL for liquids; mg or tablets otherwise"
                 }
+            },
+            "create_patient": {
+                "title": "Add a patient",
+                "description": "Creates the Patient in Medplum. Friction is deliberate: duplicate identities poison a medical record silently, so a duplicate check always runs before anything is written.",
+                "data": {
+                    "given": "First (given) name",
+                    "family": "Last (family) name",
+                    "birth_date": "Date of birth",
+                    "gender": "Gender"
+                },
+                "data_description": {
+                    "birth_date": "Used for the mandatory duplicate check and the medical record."
+                }
+            },
+            "create_patient_check": {
+                "title": "Possible duplicates found",
+                "description": "{count} existing patient(s) match this name and birth date: {matches}. Creating a duplicate poisons the record silently — cancel unless you are certain this is a different person.",
+                "data": {
+                    "confirm_create": "Decision"
+                }
             }
         },
         "error": {
@@ -198,10 +218,12 @@
             "lookup_no_match": "No medication found for that entry. Check the NDC or spelling — or choose 'Enter RxCUI manually'.",
             "lookup_no_input": "Enter an NDC or a drug name before submitting.",
             "lookup_invalid_choice": "That medication is no longer in the result list. Please go back and search again.",
-            "lookup_bad_ndc": "That doesn't look like an NDC. Enter three groups of digits separated by dashes, e.g. 0363-0897-26 or 57896-0709-16."
+            "lookup_bad_ndc": "That doesn't look like an NDC. Enter three groups of digits separated by dashes, e.g. 0363-0897-26 or 57896-0709-16.",
+            "create_failed": "Medplum rejected the Patient creation. Check the server logs — nothing was written."
         },
         "abort": {
-            "no_medications": "No medications in the catalog. Add one first."
+            "no_medications": "No medications in the catalog. Add one first.",
+            "patient_created": "Patient {patient} created in Medplum (id {id}). It is intentionally NOT connected yet — use 'Discover patients' to connect it, then 'Edit a patient's medications' to assign medications and a dose."
         }
     },
     "services": {
@@ -209,19 +231,78 @@
             "name": "Log temperature",
             "description": "Record a temperature reading to Medplum as a coded FHIR Observation. Stored canonically in Celsius.",
             "fields": {
-                "device": { "name": "Patient", "description": "The patient (family member) to log for." },
-                "temperature": { "name": "Temperature", "description": "The measured temperature, in the unit selected below." },
-                "unit": { "name": "Unit", "description": "Unit of the temperature value (default: Celsius)." },
-                "effective_datetime": { "name": "Taken at", "description": "When the reading was taken (leave blank for now)." }
+                "device": {
+                    "name": "Patient",
+                    "description": "The patient (family member) to log for."
+                },
+                "temperature": {
+                    "name": "Temperature",
+                    "description": "The measured temperature, in the unit selected below."
+                },
+                "unit": {
+                    "name": "Unit",
+                    "description": "Unit of the temperature value (default: Celsius)."
+                },
+                "effective_datetime": {
+                    "name": "Taken at",
+                    "description": "When the reading was taken (leave blank for now)."
+                }
             }
         },
         "log_medication": {
             "name": "Log medication",
             "description": "Record a medication dose to Medplum as a FHIR MedicationAdministration. Enforces dose caps and spacing unless overridden.",
             "fields": {
-                "target": { "name": "Medication", "description": "The medication log button — one button per assigned medication. It encodes both the patient and the medication." },
-                "effective_datetime": { "name": "Given at", "description": "When the dose was given (leave blank for now)." },
-                "force": { "name": "Override guardrail", "description": "Log even when the 24h cap or spacing floor is exceeded." }
+                "target": {
+                    "name": "Medication",
+                    "description": "The medication log button — one button per assigned medication. It encodes both the patient and the medication."
+                },
+                "effective_datetime": {
+                    "name": "Given at",
+                    "description": "When the dose was given (leave blank for now)."
+                },
+                "force": {
+                    "name": "Override guardrail",
+                    "description": "Log even when the 24h cap or spacing floor is exceeded."
+                }
+            }
+        },
+        "update_resource": {
+            "name": "Update resource",
+            "description": "Amend an existing temperature Observation or medication administration, or soft-delete a test dupe. FHIR versioning keeps the full history automatically; nothing is ever hard-deleted.",
+            "fields": {
+                "device": {
+                    "name": "Patient",
+                    "description": "The patient device — must own the resource being modified."
+                },
+                "resource_type": {
+                    "name": "Resource type",
+                    "description": "Observation (temperature) or MedicationAdministration (dose)."
+                },
+                "resource_id": {
+                    "name": "Resource ID",
+                    "description": "Captured in the Logbook event when the reading/dose was logged (observation_id / administration_id)."
+                },
+                "action": {
+                    "name": "Action",
+                    "description": "amend (default) changes the value/dose/time; soft_delete marks the record entered-in-error for test-duplicate cleanup."
+                },
+                "value": {
+                    "name": "Corrected value",
+                    "description": "Observation only: replacement value in the SAME unit as originally logged (canonical Celsius)."
+                },
+                "dose_value": {
+                    "name": "Corrected dose amount",
+                    "description": "MedicationAdministration only: replacement amount."
+                },
+                "dose_unit": {
+                    "name": "Corrected dose unit",
+                    "description": "MedicationAdministration only: mL, mg or tablet(s)."
+                },
+                "effective_datetime": {
+                    "name": "Corrected time",
+                    "description": "Optional: when the reading/dose actually happened."
+                }
             }
         }
     }

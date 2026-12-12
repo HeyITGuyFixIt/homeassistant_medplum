@@ -217,6 +217,44 @@ class MedplumClient:
             )
         return _loads_ok(body, f"create {resource_type}")
 
+    # ------------------------------------------------------------------
+    # Read / Update (Phase 2.3)
+    # ------------------------------------------------------------------
+    async def async_read(
+        self, resource_type: str, resource_id: str
+    ) -> dict[str, Any]:
+        """GET one FHIR resource by id (returns {} on 404)."""
+        status, body = await self._request(
+            "GET", f"/fhir/R4/{resource_type}/{resource_id}"
+        )
+        if status == 404:
+            return {}
+        if status != 200:
+            raise MedplumError(
+                f"Read {resource_type}/{resource_id} failed "
+                f"(HTTP {status}): {body[:300]}"
+            )
+        return _loads_ok(body, f"read {resource_type}/{resource_id}")
+
+    async def async_update(
+        self, resource_type: str, resource_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        """PUT (full replace) one FHIR resource; return the updated body.
+
+        FHIR versioning keeps prior revisions automatically - the caller
+        sends the full current resource with amended fields, and Medplum
+        increments meta.versionId. Amend, never construct from scratch.
+        """
+        status, body = await self._request(
+            "PUT", f"/fhir/R4/{resource_type}/{resource_id}", json_body=payload
+        )
+        if status not in (200, 201):
+            raise MedplumError(
+                f"Update {resource_type}/{resource_id} failed "
+                f"(HTTP {status}): {body[:300]}"
+            )
+        return _loads_ok(body, f"update {resource_type}/{resource_id}")
+
     async def async_close(self) -> None:
         """Nothing to close (session owned by HA), kept for symmetry."""
         return None
