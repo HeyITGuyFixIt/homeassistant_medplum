@@ -11,6 +11,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     OptionsFlow,
 )
+
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -25,7 +26,7 @@ except ImportError:
 
 from .api import MedplumAuthError, MedplumClient, MedplumError
 from .const import (
-    ATTR_CUSTOM_CATALOG,
+    ATTR_CATALOG,
     ATTR_MEDICATIONS,
     ATTR_USER_ID,
     CAT_DISPLAY,
@@ -47,6 +48,7 @@ from .const import (
     DOMAIN,
     TEMP_UNIT_SYSTEM,
 )
+from .rxnav import RxNavError, async_lookup_ndc, async_search_by_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +57,33 @@ STEP_PATIENTS = "patients"
 STEP_PATIENT = "patient"
 
 MENU_ACTIONS = ("rediscover", "edit_patient", "manage_medications", "settings")
+
+# Lookup mode selectors (Phase 2.2: NDC/name lookup)
+LOOKUP_MODE_NDC = "ndc"
+LOOKUP_MODE_NAME = "name"
+LOOKUP_MODE_MANUAL = "manual"
+
+# NDC shape: three digit groups separated by dashes. Segment widths vary
+# by FDA configuration (4-4-2, 5-3-2, 5-4-2, ...), so validate the shape,
+# not fixed widths.
+NDC_PATTERN = r"\d+-\d+-\d+"
+
+
+def prettify_drug_name(name: str) -> str:
+    """Cosmetic casing for a RxNorm concept name used as a display default.
+
+    RxNorm's concept names lowercase the ingredient words
+    ("ferrous sulfate 220 MG/ML Oral Suspension"). For a family-facing
+    catalog that reads inconsistently: capitalize purely-lowercase
+    alphabetic tokens (ingredient words), preserve tokens that are
+    already uppercase (MG, ML), and leave mixed/non-alphabetic tokens
+    (doses, 25-200, [Advil], aspirin/dipyridamole) verbatim so strengths
+    and qualifiers remain exactly as RxNav rendered them.
+    """
+    return " ".join(
+        w if w.isupper() else w.capitalize()
+        for w in name.strip().split()
+    )
 
 
 # ----------------------------------------------------------------------
@@ -99,13 +128,15 @@ def patient_label(patient: dict[str, Any]) -> str:
 
 
 def effective_catalog(entry) -> dict[str, dict[str, Any]]:
-    """DEFAULT_CATALOG overlaid with this entry's custom entries.
+    """The entry's medication catalog, the single source of truth.
 
-    Lives here for now; coordinator/services import it. Consolidate into
-    a util module if it grows.
+    Since 1.2.0 the catalog lives entirely in entry data (seeded from
+    DEFAULT_CATALOG at entry creation, migrated for pre-1.2.0 entries);
+    const.py's list is a seed for fresh installs only. Coordinator and
+    services consume this unchanged.
     """
-    catalog = {c[CAT_KEY]: dict(c) for c in DEFAULT_CATALOG}
-    for c in entry.data.get(ATTR_CUSTOM_CATALOG) or []:
+    catalog: dict[str, dict[str, Any]] = {}
+    for c in entry.data.get(ATTR_CATALOG) or []:
         catalog[c[CAT_KEY]] = dict(c)
     return catalog
 
@@ -134,9 +165,8 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
     """Medplum setup: server -> discover patients -> per-patient assignment."""
 
     VERSION = 1
-    MINOR_VERSION = 2  # 0.2.0: entry data gained temperature_unit +
-    # episode/threshold settings; older entries default via .get(), no
-    # migration needed.
+    MINOR_VERSION = 3  # 1.2.0: catalog unified into entry data (seeded); older
+    # entries migrate in async_migrate_entry.
 
     def __init__(self) -> None:
         self._base_url: str = ""
@@ -340,7 +370,7 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_CLIENT_ID: self._client_id,
                 CONF_CLIENT_SECRET: self._client_secret,
                 CONF_PATIENTS: self._patient_configs,
-                ATTR_CUSTOM_CATALOG: [],
+                ATTR_CATALOG: [dict(c) for c in DEFAULT_CATALOG],
                 CONF_FEVER_THRESHOLD: DEFAULT_FEVER_THRESHOLD,
                 CONF_EPISODE_GAP_H: DEFAULT_EPISODE_GAP_H,
                 CONF_TEMP_UNIT: TEMP_UNIT_SYSTEM,
@@ -356,7 +386,7 @@ class MedplumConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 def effective_catalog_from_plain(catalog_list: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """DEFAULT_CATALOG is a list; convert for flow use without an entry."""
+    """A plain catalog list -> keyed dict (used before an entry exists)."""
     return {c[CAT_KEY]: dict(c) for c in catalog_list}
 
 
@@ -377,6 +407,11 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         self._dose_queue: list[dict[str, Any]] = []
         self._dose_index: int = 0
         self._dose_pending_user_id: str | None = None
+        self._lookup_candidates: list[dict[str, str]] = []
+        self._lookup_source: str = ""
+        self._med_prefill: dict[str, str] = {}
+        self._edit_med_key: str | None = None
+        self._dirty: bool = False  # entry data mutated: reload on Done
 
     @property
     def entry(self):
@@ -399,10 +434,18 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         )
 
     def _update_data(self, updates: dict[str, Any]) -> None:
-        """Merge into entry data; triggers the update listener (entry reload)."""
+        """Merge into entry data (async_update_entry).
+
+        Marks the flow dirty: Done schedules an entry reload so buttons,
+        sensors, and the coordinator pick up the new state without a
+        manual reload. Covers every mutation — catalog add/edit/remove,
+        patient assignments, doses, rediscover, settings — because they
+        all persist through here.
+        """
         data = dict(self.entry.data)
         data.update(updates)
         self.hass.config_entries.async_update_entry(self.entry, data=data)
+        self._dirty = True
 
     async def _async_fetch_patients(self) -> list[dict[str, Any]]:
         client = self._client_from_entry()
@@ -435,6 +478,17 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         if user_input is not None:
             action = user_input.get("next_action", "done")
             if action == "done":
+                if self._dirty:
+                    # Entry data changed while this options flow was
+                    # open — schedule a reload so the coordinator,
+                    # buttons, and sensors pick up the new state.
+                    # _dirty is set by _update_data, which every
+                    # mutation (catalog, assignments, doses, settings)
+                    # funnels through.
+                    er = self.config_entry
+                    self.hass.async_create_task(
+                        self.hass.config_entries.async_reload(er.entry_id)
+                    )
                 return self.async_create_entry(title="", data={})
             return await getattr(self, f"async_step_{action}")()
 
@@ -675,7 +729,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
 
         actions = {
             "add_medication": "Add a custom medication",
-            "remove_medication": "Remove a custom medication",
+            "edit_medication": "Edit a medication",
+            "remove_medication": "Remove a medication",
             "done": "Back",
         }
         return self.async_show_form(
@@ -685,11 +740,132 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             ),
         )
 
+    # Lookup (Phase 2.2) ----------------------------------------------------
     async def async_step_add_medication(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Add a catalog entry. RxNorm must be a verified RxCUI — look it up
-        on RxNav (by NDC from the bottle, or by name); never guess."""
+        """Entry point for adding: NDC/name lookup first, manual as escape."""
+        # Route through the lookup step; manual entry is reachable from
+        # there. Kept as a distinct step so the manage_medications menu
+        # action name ("add_medication") keeps working unchanged.
+        return await self.async_step_lookup(None)
+
+    async def async_step_lookup(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Look up a medication by NDC (off the bottle) or by name."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            mode = user_input.get("lookup_mode", LOOKUP_MODE_MANUAL)
+            session = async_get_clientsession(self.hass)
+
+            if mode == LOOKUP_MODE_NDC:
+                ndc = str(user_input.get("ndc", "")).strip()
+                if not ndc:
+                    errors["base"] = "lookup_no_input"
+                elif not re.fullmatch(NDC_PATTERN, ndc):
+                    errors["base"] = "lookup_bad_ndc"
+                else:
+                    try:
+                        candidates = await async_lookup_ndc(session, ndc)
+                    except RxNavError as err:
+                        _LOGGER.warning("RxNav NDC lookup failed: %s", err)
+                        errors["base"] = "lookup_unavailable"
+                    else:
+                        if candidates:
+                            self._lookup_candidates = candidates
+                            self._lookup_source = LOOKUP_MODE_NDC
+                            return await self.async_step_lookup_confirm(None)
+                        errors["base"] = "lookup_no_match"
+
+            elif mode == LOOKUP_MODE_NAME:
+                name = str(user_input.get("drug_name", "")).strip()
+                if not name:
+                    errors["base"] = "lookup_no_input"
+                else:
+                    try:
+                        candidates = await async_search_by_name(session, name)
+                    except RxNavError as err:
+                        _LOGGER.warning("RxNav name search failed: %s", err)
+                        errors["base"] = "lookup_unavailable"
+                    else:
+                        if candidates:
+                            self._lookup_candidates = candidates
+                            self._lookup_source = LOOKUP_MODE_NAME
+                            return await self.async_step_lookup_confirm(None)
+                        errors["base"] = "lookup_no_match"
+
+            # LOOKUP_MODE_MANUAL or error fallthrough: keep showing the
+            # lookup form; manual entry is a separate menu-style option
+            # handled below in the form schema.
+            if mode == LOOKUP_MODE_MANUAL and not errors:
+                return await self.async_step_manual_medication(None)
+
+        schema = vol.Schema(
+            {
+                vol.Required("lookup_mode"): single_select(
+                    {
+                        LOOKUP_MODE_NDC: "By NDC (from the bottle)",
+                        LOOKUP_MODE_NAME: "By drug name",
+                        LOOKUP_MODE_MANUAL: "Enter RxCUI manually",
+                    }
+                ),
+                vol.Optional("ndc", default=""): str,
+                vol.Optional("drug_name", default=""): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="lookup", data_schema=schema, errors=errors
+        )
+
+    async def async_step_lookup_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Pick the right concept from the RxNav candidates."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            choice = user_input.get("rxcui_choice")
+            chosen = next(
+                (c for c in self._lookup_candidates if c["rxcui"] == choice), None
+            )
+            if chosen is None:
+                errors["base"] = "lookup_invalid_choice"
+            else:
+                # Store prefill in flow state; the manual form renders it
+                # as field DEFAULTS only (never as a validated submission).
+                self._med_prefill = {
+                    CAT_RXNORM: chosen["rxcui"],
+                    CAT_DISPLAY: prettify_drug_name(chosen["name"]),
+                }
+                return await self.async_step_manual_medication(None)
+
+        options = {}
+        for c in self._lookup_candidates:
+            label = c["name"]
+            if c["tty"]:
+                label = f"{label} ({c['tty']})"
+            # Prefix with RxCUI so duplicate names remain distinguishable
+            options[c["rxcui"]] = f"[{c['rxcui']}] {label}"
+        return self.async_show_form(
+            step_id="lookup_confirm",
+            data_schema=vol.Schema(
+                {vol.Required("rxcui_choice"): single_select(options)}
+            ),
+            errors=errors,
+            description_placeholders={
+                "count": str(len(self._lookup_candidates)),
+            },
+        )
+
+    async def async_step_manual_medication(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Add a catalog entry, optionally prefilled by a lookup.
+
+        user_input=None means "show the form" (rendering any stored
+        prefill from the lookup path as field defaults). A real form
+        submission arrives here as user_input and is validated and saved.
+        """
         errors: dict[str, str] = {}
         if user_input is not None:
             rxnorm = str(user_input.get(CAT_RXNORM, "")).strip()
@@ -711,18 +887,23 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                     CAT_MAX_DOSES_24H: int(user_input.get(CAT_MAX_DOSES_24H) or 5),
                     CAT_MIN_SPACING_H: int(user_input.get(CAT_MIN_SPACING_H) or 4),
                 }
-                custom = [
-                    c for c in self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
+                catalog = [
+                    c for c in self.entry.data.get(ATTR_CATALOG) or []
                     if c[CAT_KEY] != key
                 ]
-                custom.append(entry_dict)
-                self._update_data({ATTR_CUSTOM_CATALOG: custom})
+                catalog.append(entry_dict)
+                self._update_data({ATTR_CATALOG: catalog})
+                self._med_prefill = {}
                 return await self.async_step_manage_medications(None)
 
         schema = vol.Schema(
             {
-                vol.Required(CAT_DISPLAY): str,
-                vol.Required(CAT_RXNORM): str,
+                vol.Required(
+                    CAT_DISPLAY, default=self._med_prefill.get(CAT_DISPLAY, "")
+                ): str,
+                vol.Required(
+                    CAT_RXNORM, default=self._med_prefill.get(CAT_RXNORM, "")
+                ): str,
                 vol.Optional(CAT_DOSE_TEXT, default="1 dose"): str,
                 vol.Optional(
                     CAT_MAX_DOSES_24H, default=5
@@ -737,19 +918,114 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             }
         )
         return self.async_show_form(
-            step_id="add_medication", data_schema=schema, errors=errors
+            step_id="manual_medication", data_schema=schema, errors=errors
+        )
+
+    # Edit medication (Phase 2.2 review round) -------------------------
+    async def async_step_edit_medication(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Phase 1: pick which catalog entry to edit (any entry)."""
+        catalog = self.entry.data.get(ATTR_CATALOG) or []
+        if not catalog:
+            return self.async_abort(reason="no_medications")
+        if user_input is not None:
+            self._edit_med_key = user_input["edit_key"]
+            return await self.async_step_edit_medication_detail(None)
+
+        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in catalog}
+        return self.async_show_form(
+            step_id="edit_medication",
+            data_schema=vol.Schema(
+                {vol.Required("edit_key"): single_select(options)}
+            ),
+        )
+
+    async def async_step_edit_medication_detail(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Phase 2: edit one catalog entry. The key stays immutable so
+        patient assignments never orphan; everything else is editable."""
+        catalog = self.entry.data.get(ATTR_CATALOG) or []
+        current = next((c for c in catalog if c[CAT_KEY] == self._edit_med_key), None)
+        if current is None:
+            return self.async_abort(reason="no_medications")
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            rxnorm = str(user_input.get(CAT_RXNORM, "")).strip()
+            display = str(user_input.get(CAT_DISPLAY, "")).strip()
+            if not rxnorm.isdigit():
+                errors[CAT_RXNORM] = "empty_rxnorm"
+            elif not display:
+                errors[CAT_DISPLAY] = "missing_display"
+            else:
+                new_entry = dict(current)
+                new_entry[CAT_RXNORM] = rxnorm
+                new_entry[CAT_DISPLAY] = display
+                new_entry[CAT_DOSE_TEXT] = (
+                    str(user_input.get(CAT_DOSE_TEXT, "")).strip()
+                    or current.get(CAT_DOSE_TEXT)
+                    or "1 dose"
+                )
+                new_entry[CAT_MAX_DOSES_24H] = int(
+                    user_input.get(CAT_MAX_DOSES_24H)
+                    or current.get(CAT_MAX_DOSES_24H)
+                    or 5
+                )
+                new_entry[CAT_MIN_SPACING_H] = int(
+                    user_input.get(CAT_MIN_SPACING_H)
+                    or current.get(CAT_MIN_SPACING_H)
+                    or 4
+                )
+                catalog = [
+                    c for c in catalog if c[CAT_KEY] != self._edit_med_key
+                ]
+                catalog.append(new_entry)
+                self._update_data({ATTR_CATALOG: catalog})
+                self._edit_med_key = None
+                return await self.async_step_manage_medications(None)
+
+        schema = vol.Schema(
+            {
+                vol.Required(CAT_DISPLAY, default=current[CAT_DISPLAY]): str,
+                vol.Required(CAT_RXNORM, default=current[CAT_RXNORM]): str,
+                vol.Optional(
+                    CAT_DOSE_TEXT, default=current.get(CAT_DOSE_TEXT, "1 dose")
+                ): str,
+                vol.Optional(
+                    CAT_MAX_DOSES_24H,
+                    default=current.get(CAT_MAX_DOSES_24H, 5),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=1, max=24, step=1)
+                ),
+                vol.Optional(
+                    CAT_MIN_SPACING_H,
+                    default=current.get(CAT_MIN_SPACING_H, 4),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=0, max=24, step=1)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="edit_medication_detail",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "med_name": current[CAT_DISPLAY],
+            },
         )
 
     async def async_step_remove_medication(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Remove custom catalog entries; prunes patient assignments using them."""
-        custom = self.entry.data.get(ATTR_CUSTOM_CATALOG) or []
-        if not custom:
-            return self.async_abort(reason="no_custom_medications")
+        """Remove catalog entries; prunes patient assignments using them."""
+        catalog = self.entry.data.get(ATTR_CATALOG) or []
+        if not catalog:
+            return self.async_abort(reason="no_medications")
         if user_input is not None:
             removed = set(user_input.get("keys", []))
-            custom = [c for c in custom if c[CAT_KEY] not in removed]
+            catalog = [c for c in catalog if c[CAT_KEY] not in removed]
             patients = []
             for p in self.entry.data.get(CONF_PATIENTS, []):
                 q = dict(p)
@@ -759,13 +1035,13 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 patients.append(q)
             self._update_data(
                 {
-                    ATTR_CUSTOM_CATALOG: custom,
+                    ATTR_CATALOG: catalog,
                     CONF_PATIENTS: patients,
                 }
             )
             return await self.async_step_manage_medications(None)
 
-        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in custom}
+        options = {c[CAT_KEY]: c[CAT_DISPLAY] for c in catalog}
         return self.async_show_form(
             step_id="remove_medication",
             data_schema=vol.Schema(
