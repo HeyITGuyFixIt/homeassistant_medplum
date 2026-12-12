@@ -48,9 +48,9 @@ from .const import (
     DEFAULT_FEVER_THRESHOLD,
     DOMAIN,
     TEMP_UNIT_SYSTEM,
+    FORMULATION_OPTIONS,
 )
 from .rxnav import RxNavError, async_lookup_ndc, async_search_by_name
-from .const import FORMULATION_OPTIONS
 
 _LOGGER = logging.getLogger(__name__)
 
