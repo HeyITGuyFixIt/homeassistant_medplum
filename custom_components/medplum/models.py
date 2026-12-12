@@ -246,14 +246,26 @@ def evaluate_guardrail(
     recent prior dose. Backdated doses count the window ending at THEIR
     time, not now — backfilling this morning's doses can't blow a cap that
     would have been legal when given.
+
+    SEMANTICS NOTE: the cap is a ROLLING 24h count, inclusive at both
+    edges. A strict fixed-interval schedule can mathematically never
+    satisfy a cap equal to its dose-per-day number: doses at T, T+12h,
+    T+24h still have the T dose inside the window at T+24h. Scheduled
+    medications (antibiotics) must set the cap one higher than doses/day
+    (3 for BID) and let min_spacing carry the guardrail; cap==doses/day
+    is only coherent for PRN meds.
     """
-    window_end = max(new_when, doses_24h[-1].when if doses_24h else new_when)
     window = [d for d in doses_24h if d.when <= new_when]
     if len(window) >= max_doses_24h:
+        oldest = min(d.when for d in window)
+        freed = oldest + timedelta(hours=24)
         return GuardrailVerdict(
             False,
-            f"24h dose cap reached ({len(window)}/{max_doses_24h}) — "
-            f"use force to override",
+            f"24h dose cap reached ({len(window)}/{max_doses_24h} doses in "
+            f"the rolling window since {oldest.strftime('%a %H:%M')} — it "
+            f"frees at {freed.strftime('%a %H:%M')}). For a scheduled "
+            f"medication, raise the cap above doses/day and rely on the "
+            f"spacing rule; use force to override",
         )
     prior = [d for d in window if d.when < new_when]
     if prior:
