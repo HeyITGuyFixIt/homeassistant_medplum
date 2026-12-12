@@ -9,12 +9,27 @@ truth: HA entities are derived state that rebuilds from the server.
 
 - **Opt-in patient discovery** — connect only the family members you choose;
   server data is never modified by connecting or disconnecting.
+- **Patient creation from Home Assistant** — add a family member without
+  opening the Medplum app. A mandatory duplicate check (name + birth date)
+  runs before anything is written; new patients land disconnected on
+  purpose, so connecting and assigning medications stays a deliberate act.
 - **Coded FHIR records** — temperatures are `Observation` (LOINC 8310-5),
   doses are `MedicationAdministration` (RxNorm-coded). Exportable,
   portable, usable by any FHIR consumer.
+- **Per-patient dosing** — each patient gets their own prescribed amount
+  per medication; tap-to-log buttons are dose-correct with zero entry.
+- **NDC-assisted medication lookup** — enter the NDC printed on the bottle
+  (or search by name) and pick from RxNav's verified clinical-drug concepts.
+  Never type a code from memory.
 - **Per-patient medication assignment** with 24h dose caps and minimum
   spacing guardrails (overridable per call with `force`).
-- **Tap-to-log dose buttons** — one per patient × assigned medication.
+- **Tap-to-log dose buttons** — one per patient × assigned medication, with
+  icons that reflect the medication's formulation (liquid, tablet,
+  injection...).
+- **Fix mistakes without leaving HA** — `medplum.update_resource` amends a
+  mistyped temperature or dose using the resource ID captured at log time;
+  FHIR versioning keeps the full history on the server. Soft-delete marks
+  a test dupe `entered-in-error`; nothing is ever hard-deleted.
 - **Read-back entities**: latest temperature (long-term statistics via
   `state_class: measurement`), fever binary sensor, dose counters,
   hours-since-dose, and a **fever episode ledger** — episodes are maximal
@@ -39,7 +54,7 @@ truth: HA entities are derived state that rebuilds from the server.
 3. Install this integration (HACS custom repository or the Marketplace).
 4. Add the integration, enter the **API server URL** — not the web app
    (see Troubleshooting) — plus the client ID and secret.
-5. Select the patients to connect and assign their medications.
+5. Select the patients to connect and assign their medications and doses.
 
 ## Usage
 
@@ -51,9 +66,25 @@ truth: HA entities are derived state that rebuilds from the server.
 - **Backfilling history**: enter doses/temperatures **chronologically** —
   guardrails evaluate each dose against the window ending at its own
   timestamp, so a legal-at-the-time schedule backfills cleanly.
+- **Fixing a mistake**: call `medplum.update_resource` with the resource
+  ID. Where to find it: the temperature sensor's `observation_id`
+  attribute (or `reading_history`), the dose sensor's
+  `last_administration_id` (or `dose_history`), the Logbook event, or an
+  automation on the `medplum_*_logged` events. Amend corrects the value,
+  dose amount, or time; `action: soft_delete` retires a test dupe.
 - **Export for a doctor visit**: the episode ledger sensor's
   `recent_episodes` attribute plus HA's temperature statistics/History
   cards cover the usual visit summary.
+
+## Scheduled vs. PRN medications
+
+The 24h dose cap is a **rolling** window, inclusive at both edges. For PRN
+medications (acetaminophen, ibuprofen), set the cap to the prescriber's
+daily maximum — that's the guardrail that matters. For **scheduled**
+medications (antibiotics), set the cap **one higher than doses per day**
+(e.g. 3 for twice-daily) and let minimum spacing do the guarding: a cap
+equal to doses/day will refuse a perfectly on-time schedule. If you hit
+the cap, the refusal message tells you exactly when the window frees.
 
 ## Troubleshooting
 
@@ -64,6 +95,7 @@ truth: HA entities are derived state that rebuilds from the server.
 | `Unknown search parameter: date` | Some Medplum builds don't index `date` on MedicationAdministration. This integration filters dates client-side; don't re-add the parameter without checking. |
 | Temperature statistics restart | Switching the display unit starts a fresh long-term statistics series. Pick a unit once and keep it. |
 | Empty user dropdown in "Edit patient" | HA version lacks the user-listing API the flow tries first; linking is optional and the flow degrades gracefully. |
+| `24h dose cap reached` on an on-time schedule | Scheduled med configured with cap == doses/day. Raise the cap one above doses/day; spacing enforces the schedule. See "Scheduled vs. PRN". |
 
 ## Security notes
 
@@ -76,15 +108,18 @@ truth: HA entities are derived state that rebuilds from the server.
 
 ## Medication codes
 
-Medication catalog entries require a **verified** RxCUI. Look it up at
-[RxNav](https://mor.nlm.nih.gov/RxNav) — the NDC printed on the bottle
-resolves it in one query (`rxnav.nlm.nih.gov/REST/rxcui.json?idtype=NDC&id=...`).
+Medication catalog entries require a **verified** RxCUI. The integration
+looks it up for you (Configure → Manage medication catalog → look up by
+the NDC on the bottle, or by name) — or verify manually at
+[RxNav](https://mor.nlm.nih.gov/RxNav)
+(`rxnav.nlm.nih.gov/REST/rxcui.json?idtype=NDC&id=...`).
 RxNorm normalizes concentrations (100 mg/5 mL → 20 mg/mL), so search by the
 normalized form if the bottle text finds nothing. Never guess a code: a
 wrong-but-plausible RxCUI poisons the record silently.
 
 ## Status
 
-1.0.0 — in active development by a sole maintainer with Lumo AI assistance (issues welcome, PRs
-reviewed as time allows). Roadmap: NDC-assisted medication lookup, dose
-inventory devices, Medplum Bot push. Not affiliated with Medplum.
+1.3.0 (pre-release) — in active development by a sole maintainer with Lumo
+AI assistance (issues welcome, PRs reviewed as time allows). Roadmap:
+Medplum Bot push, medication inventory devices, calendar and vitals
+logging. Not affiliated with Medplum.
