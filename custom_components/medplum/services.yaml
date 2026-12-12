@@ -103,3 +103,88 @@ log_medication:
               value: "no"
             - label: "Yes — log this dose anyway"
               value: "yes"
+update_resource:
+  name: Update resource
+  description: >-
+    Amend an existing temperature Observation or medication administration,
+    or soft-delete a test dupe (marks it entered-in-error). FHIR versioning
+    keeps the full history automatically; nothing is ever hard-deleted.
+  fields:
+    device:
+      name: Patient
+      description: The patient device — must own the resource being modified
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: medplum
+    resource_type:
+      name: Resource type
+      description: Which kind of record to modify
+      required: true
+      selector:
+        select:
+          options:
+            - label: "Temperature reading (Observation)"
+              value: "Observation"
+            - label: "Dose (MedicationAdministration)"
+              value: "MedicationAdministration"
+    resource_id:
+      name: Resource ID
+      description: >-
+        Captured in the Logbook event when the reading or dose was logged
+        (observation_id / administration_id)
+      required: true
+      selector:
+        text:
+    action:
+      name: Action
+      description: amend (default) or soft_delete (mark entered-in-error)
+      required: false
+      default: "amend"
+      selector:
+        select:
+          options:
+            - label: "Amend the record"
+              value: "amend"
+            - label: "Soft-delete (test dupe cleanup)"
+              value: "soft_delete"
+    value:
+      name: Corrected value
+      description: Observation only — replacement value in the SAME unit as originally logged (canonical Celsius)
+      required: false
+      selector:
+        number:
+          min: 30
+          max: 45
+          step: 0.1
+          mode: box
+    dose_value:
+      name: Corrected dose amount
+      description: MedicationAdministration only — replacement amount
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.01
+          mode: box
+    dose_unit:
+      name: Corrected dose unit
+      description: MedicationAdministration only
+      required: false
+      selector:
+        select:
+          options:
+            - label: "mL (milliliters)"
+              value: "ml"
+            - label: "mg (milligrams)"
+              value: "mg"
+            - label: "Tablet(s)"
+              value: "tab"
+    effective_datetime:
+      name: Corrected time
+      description: Optional — when the reading or dose actually happened
+      required: false
+      selector:
+        datetime: {}
