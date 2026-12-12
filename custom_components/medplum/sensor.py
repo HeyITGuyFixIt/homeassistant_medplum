@@ -190,8 +190,6 @@ class Doses24hSensor(MedplumPatientSensor):
     if ever wanted, should use the recorder/SQL, not stats.
     """
 
-    _attr_icon = "mdi:pill"
-
     def __init__(
         self,
         coordinator: MedplumDataUpdateCoordinator,
@@ -201,6 +199,7 @@ class Doses24hSensor(MedplumPatientSensor):
         super().__init__(coordinator, patient_conf)
         self._med = med
         self._attr_unique_id = f"{self._pid}_{med['key']}_doses_24h"
+        self._attr_icon = coordinator.med_icon(med)
 
     @property
     def name(self) -> str:

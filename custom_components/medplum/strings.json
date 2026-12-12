@@ -130,14 +130,16 @@
                     "rxnorm": "RxCUI",
                     "dose_text": "Dose text",
                     "max_doses_24h": "Max doses per 24h",
-                    "min_spacing_h": "Minimum spacing (hours)"
+                    "min_spacing_h": "Minimum spacing (hours)",
+                    "formulation": "Formulation (icon)"
                 },
                 "data_description": {
                     "display": "How your family refers to it, e.g. 'DG Health Ibuprofen 200 mg tablet'",
                     "rxnorm": "Verified RxNorm code — look it up on RxNav first",
                     "dose_text": "Human-readable dose, e.g. '1 tablet' or '7.5 mL'",
                     "max_doses_24h": "Rolling 24h count INCLUDING the dose just being logged. For scheduled medications (antibiotics), set this one HIGHER than doses per day - e.g. 3 for twice-daily - and let the spacing rule carry the guardrail. Equal to doses/day will refuse a perfectly on-time schedule.",
-                    "min_spacing_h": "Hours required since the PREVIOUS dose. For scheduled medications this is the real guardrail: 12 for twice-daily means the evening dose is refused until 12h have passed."
+                    "min_spacing_h": "Hours required since the PREVIOUS dose. For scheduled medications this is the real guardrail: 12 for twice-daily means the evening dose is refused until 12h have passed.",
+                    "formulation": "What physical form the medicine takes - picks the icon shown on its buttons and sensors. Presentation only; affects nothing else."
                 }
             },
             "edit_medication": {
@@ -155,14 +157,16 @@
                     "rxnorm": "RxCUI",
                     "dose_text": "Dose text",
                     "max_doses_24h": "Max doses per 24h",
-                    "min_spacing_h": "Minimum spacing (hours)"
+                    "min_spacing_h": "Minimum spacing (hours)",
+                    "formulation": "Formulation (icon)"
                 },
                 "data_description": {
                     "display": "How your family refers to it",
                     "rxnorm": "Verified RxNorm code — from a lookup or RxNav directly",
                     "dose_text": "Human-readable dose, e.g. '1 tablet' or '7.5 mL'",
                     "max_doses_24h": "Rolling 24h count INCLUDING the dose just being logged. For scheduled medications (antibiotics), set this one HIGHER than doses per day - e.g. 3 for twice-daily - and let the spacing rule carry the guardrail. Equal to doses/day will refuse a perfectly on-time schedule.",
-                    "min_spacing_h": "Hours required since the PREVIOUS dose. For scheduled medications this is the real guardrail: 12 for twice-daily means the evening dose is refused until 12h have passed."
+                    "min_spacing_h": "Hours required since the PREVIOUS dose. For scheduled medications this is the real guardrail: 12 for twice-daily means the evening dose is refused until 12h have passed.",
+                    "formulation": "What physical form the medicine takes - picks the icon shown on its buttons and sensors. Presentation only; affects nothing else."
                 }
             },
             "remove_medication": {

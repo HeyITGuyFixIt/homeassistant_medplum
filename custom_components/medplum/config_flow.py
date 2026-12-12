@@ -1028,6 +1028,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                     CAT_KEY: key,
                     CAT_RXNORM: rxnorm,
                     CAT_DISPLAY: display,
+                    CAT_FORMULATION: str(user_input.get(CAT_FORMULATION) or ""),
                     CAT_DOSE_TEXT: str(user_input.get(CAT_DOSE_TEXT, "")).strip()
                     or "1 dose",
                     CAT_MAX_DOSES_24H: int(user_input.get(CAT_MAX_DOSES_24H) or 5),
@@ -1050,6 +1051,9 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 vol.Required(
                     CAT_RXNORM, default=self._med_prefill.get(CAT_RXNORM, "")
                 ): str,
+                vol.Optional(
+                    CAT_FORMULATION, default=""
+                ): formulation_selector(),
                 vol.Optional(CAT_DOSE_TEXT, default="1 dose"): str,
                 vol.Optional(
                     CAT_MAX_DOSES_24H, default=5
@@ -1109,6 +1113,11 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 new_entry = dict(current)
                 new_entry[CAT_RXNORM] = rxnorm
                 new_entry[CAT_DISPLAY] = display
+                new_entry[CAT_FORMULATION] = str(
+                    user_input.get(CAT_FORMULATION)
+                    or current.get(CAT_FORMULATION)
+                    or ""
+                )
                 new_entry[CAT_DOSE_TEXT] = (
                     str(user_input.get(CAT_DOSE_TEXT, "")).strip()
                     or current.get(CAT_DOSE_TEXT)
@@ -1136,6 +1145,10 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             {
                 vol.Required(CAT_DISPLAY, default=current[CAT_DISPLAY]): str,
                 vol.Required(CAT_RXNORM, default=current[CAT_RXNORM]): str,
+                vol.Optional(
+                    CAT_FORMULATION,
+                    default=current.get(CAT_FORMULATION, ""),
+                ): formulation_selector(),
                 vol.Optional(
                     CAT_DOSE_TEXT, default=current.get(CAT_DOSE_TEXT, "1 dose")
                 ): str,
