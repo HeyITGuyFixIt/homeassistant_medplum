@@ -104,12 +104,33 @@ The organizing UX: **a one-stop medical dashboard page per patient** — conditi
 
 **Dashboard page note (cross-cutting)**: the per-patient medical page consumes everything — episode ledger, dose guardrails, reading history, growth curve, vitals trends (BP/HR), Tier B lists, calendar links. It's a Lovelace composition exercise over existing+new entities, not a component feature; ship a YAML example in the README as entities land.
 
+### 2.9 Record import & reconciliation (~1.9.0)
+
+Import historical records from the providers you actually use — the pediatrician's C-CDA export and MyChart (Epic) downloads — **with reviewed merging, not blind import**. Promoted from Phase 3: the household already holds manual entries that any provider document will re-describe, so merging is the core feature, not an edge case.
+
+**Why this is tractable:** Medplum ships C-CDA support natively — the `@medplum/ccda` converter (`convertCcdaToFhir`, bridging through the IPS format) and FHIR server operations `Patient/{id}/$ccda-import` / `$ccda-export`. **The parsing/conversion layer is not ours to build.** Per the standing principle: probe `$ccda-import`'s semantics in our instance before trusting it — whether it blind-appends, dedupes, or needs enabling.
+
+**Source formats to support (what the portals actually export):**
+- **C-CDA XML** (`.xml`) — the machine-readable export every certified US EHR must produce (Cures Act). Both the pediatrician's system and MyChart emit this. **One importer covers both sources.**
+- **IHE XDM ZIP** (`.zip`) — MyChart's full-record download: a ZIP of `DOC0001.XML`, `DOC0002.XML`… plus a human-readable PDF. Supporting it is nearly free: unzip, feed each DOC through the same path. Accept `.xml` and `.zip` at the same upload step.
+- **PDF** — individual test results and human-readable summaries. Never parse; store as `DocumentReference` (rides 2.8 Tier B) so letters land on the medical page like discharge letters.
+- **Out of scope**: FHIR via the patient-access API (MyChart connected apps) — requires registering an OAuth client with the health system and turns file import into a sync problem. Note it; don't build it.
+
+**The merge pipeline — where the real work lives.** Blind `$ccda-import` is a duplication machine: the doc re-describes fevers, meds, and checkups you already entered. Therefore:
+- **Stage, never import directly.** Converted resources land in a staging area (the disconnected-pool concept from 2.3, generalized), not the canonical patient. Staging means a "loser" in a merge decision simply never gets created — no post-hoc deletion dance on mis-merges.
+- **Patient-level matching first**: demographic scoring (DOB exact match, fuzzy name, gender, address) → ranked candidates → user picks "this is Gianna" / "new person." An extended version of the 2.3 duplicate-check pattern.
+- **Resource-level matching**: same type + code overlap + temporal proximity (the doc's 101.2 at 2:15 PM vs. your manually-logged 101.2 at 2:15 PM) → side-by-side review: **keep both / prefer mine / prefer imported**. Never auto-resolve — same confirm-before-write rule as identity operations, because a mis-merged medical record is worse than a duplicate.
+- **Medication reconciliation** as its own sub-step: imported meds (often with RxNorm codes) offered as catalog candidates or links to existing catalog entries — this is where C-CDA meds meet 2.1's stored doses.
+- **Idempotency**: fingerprint the source document; re-uploading the same file reports "already imported, here's what happened last time."
+
+**Sequencing rationale:** placed after 2.8 because the C-CDA sections map exactly onto Tier B resources (problems→Condition, results→Observation/DiagnosticReport, immunizations, encounters, procedures, vitals) — the storage entities must exist before the importer has somewhere to put things. Hedge: if the pediatrician's export proves vitals/labs/immunizations-heavy, a narrow "Observation-backed import only" slice can jump the queue ahead of full 2.8.
+
 ---
 
 ## Phase 3 — needs new infrastructure
 
 - **Zeroconf autodiscovery**: manifest `zeroconf: ["_medplum._tcp.local."]`. Medplum broadcasts nothing — needs an avahi line or tiny mDNS sidecar beside the compose stack. Prefills `base_url` only, never credentials. Payoff is for other self-hosters installing from HACS/Marketplace.
-- **Bundle importer**: transaction Bundle POST for bulk historical record import (YAML bundle script covers interim).
+- ~~**Bundle importer**: transaction Bundle POST for bulk historical record import~~ — superseded by 2.9 (C-CDA/XDM import with reviewed merging); the YAML bundle script covers ad-hoc FHIR bundle loading in the interim.
 - **Reminders / per-user pages**: user linkage + Bot push; Assist intents resolving caller user → patient ("when was my last temperature?").
 - **Recipe/grocery allergen queries** (if 2.8 Tier A allergy work proves the data's there).
 
