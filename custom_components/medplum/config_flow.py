@@ -31,6 +31,7 @@ from .const import (
     ATTR_USER_ID,
     CAT_DISPLAY,
     CAT_DOSE_TEXT,
+    CAT_FORMULATION,
     CAT_KEY,
     CAT_MAX_DOSES_24H,
     CAT_MIN_SPACING_H,
@@ -49,6 +50,7 @@ from .const import (
     TEMP_UNIT_SYSTEM,
 )
 from .rxnav import RxNavError, async_lookup_ndc, async_search_by_name
+from .const import FORMULATION_OPTIONS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -152,6 +154,15 @@ def coded_catalog(catalog: dict[str, dict[str, Any]]) -> dict[str, str]:
         for k, v in catalog.items()
         if v.get(CAT_RXNORM)
     }
+
+
+def formulation_selector() -> selector.SelectSelector:
+    """Dropdown for the catalog formulation field (icon choice).
+
+    Labels come from const.FORMULATION_OPTIONS — one source of truth for
+    what the forms offer and what icons.py maps.
+    """
+    return single_select(dict(FORMULATION_OPTIONS))
 
 
 def slugify(text: str) -> str:
