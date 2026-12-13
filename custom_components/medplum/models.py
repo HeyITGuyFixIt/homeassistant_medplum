@@ -12,6 +12,17 @@ from typing import Any
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _retired(resource: dict[str, Any]) -> bool:
+    """True when the resource is retired from the clinical record.
+
+    Only 'entered-in-error' (the soft-delete target) counts. Valid FHIR
+    statuses (final/completed/stopped/etc.) all count as live; resources
+    without a status are live (our write path doesn't always set one).
+    """
+    return (resource.get("status") or "").lower() == "entered-in-error"
+
+
 def parse_instant(value: Any) -> datetime | None:
     """Parse an ISO-8601 datetime from FHIR; None on missing/unparseable.
 
@@ -49,6 +60,8 @@ def parse_temperature_observations(resources: list[dict[str, Any]]) -> list[Temp
     """
     readings: list[TempReading] = []
     for obs in resources:
+        if _retired(obs):
+            continue
         when = parse_instant(obs.get("effectiveDateTime"))
         if when is None:
             continue
@@ -171,6 +184,8 @@ def parse_administrations(
     """Extract doses from polled MedicationAdministration resources."""
     doses: list[DoseRecord] = []
     for adm in resources:
+        if _retired(adm):
+            continue
         when = parse_instant(adm.get("effectiveDateTime"))
         if when is None:
             continue
