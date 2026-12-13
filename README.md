@@ -5,6 +5,8 @@ episodes — in a self-hosted [Medplum](https://medplum.com) FHIR server, and
 surface it as native Home Assistant entities. Medplum is the source of
 truth: HA entities are derived state that rebuilds from the server.
 
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=HeyITGuyFixIt&repository=homeassistant_medplum&category=integration)
+
 ## Features
 
 - **Opt-in patient discovery** — connect only the family members you choose;
