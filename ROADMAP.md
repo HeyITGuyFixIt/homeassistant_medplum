@@ -2,7 +2,7 @@
 
 Vision: a complete way to manage a household's medical data directly in Home Assistant, with Medplum as the source of truth and HA as the cockpit.
 
-Status: **v1.2.0 released.** Phases 2.1 (per-patient dosing, 1.1.0) and 2.2 (NDC medication lookup, 1.2.0 — PR #1) are shipped and behaviorally verified. In progress: **2.3 small wins (1.3.0)** — branch `feature/1.3.0-small-wins` (PR #2): `medplum.update_resource` (amend + soft-delete via `entered-in-error`) and options-flow patient creation with a mandatory duplicate check. Release cadence: each Phase 2 subitem lands as one minor — **1.3.0 = 2.3 small wins, 1.4.0 = 2.4 Bot/webhook push, 1.5.0 = 2.5 inventory, and so on.** Semver note: 1.x implies entry-data/schema backward compatibility; breaking changes become 2.0.0 territory (matters if/when published to Marketplace).
+Status: **v1.2.0 released.** Phases 2.1 (per-patient dosing, 1.1.0) and 2.2 (NDC medication lookup, 1.2.0 — PR #1) are shipped and behaviorally verified. In progress: **2.3 small wins (1.3.0)** — branch `feature/1.3.0-small-wins` (PR #2): `medplum.update_resource` (amend + soft-delete via `entered-in-error`) and options-flow patient creation with a mandatory duplicate check. Riders on the same branch: rolling-cap refusal wording + scheduled-med guidance (hit while dogfooding a BID antibiotic), formulation-based icons, and a README rewrite. Queued next: **guardrail regimes** (see 2.3a). Release cadence: each Phase 2 subitem lands as one minor — **1.3.0 = 2.3 small wins, 1.4.0 = 2.4 Bot/webhook push, 1.5.0 = 2.5 inventory, and so on.** Semver note: 1.x implies entry-data/schema backward compatibility; breaking changes become 2.0.0 territory (matters if/when published to Marketplace).
 
 ---
 
@@ -38,6 +38,17 @@ All write paths, read-back entities, guardrails (24h dose cap, minimum spacing),
 
 - `medplum.update_resource` — amend fat-fingered temps via the Logbook-captured resource ID. FHIR versioning keeps history automatically; soft-delete cleanup of test dupes rides the same service.
 - Patient creation in options flow, **mandatory duplicate check** (`Patient?name={family}&birthdate={dob}` → confirm dialog) before POST. Deposits to disconnected pool; assignment via existing edit path. Do not chain steps. Identity operations get friction deliberately.
+
+### 2.3a Guardrail regimes (queued — standalone minor or folded into 2.5)
+
+`max_doses_24h` currently conflates two clinically different knobs, proven by the first scheduled antibiotic (BID cefdinir, cap 2 / spacing 12): a rolling 24h window is inclusive at both edges, so a cap equal to doses-per-day mathematically refuses a perfectly on-time schedule. Interim fix shipped in 1.3.0 (help text states the +1 rule; refusal names the free-time). The real fix is to make the regime explicit instead of making the user compute a safety offset:
+
+- **New catalog field `regime`** — `scheduled` (ATC) or `prn` (as-needed). Chosen once at catalog time by the person holding the bottle; NOT inferred (suspension suggests PRN-flavored pediatrics, but antibiotics are suspensions too; RxNorm encodes drug identity, not dosing instructions). UI wording must avoid jargon: "On a schedule (antibiotics, courses)" vs. "As needed (pain relievers, fever reducers)".
+- **Scheduled regime**: user enters `doses_per_day` (2 for BID — matches the bottle's "twice every 24 hours") + minimum spacing. The internal cap is DERIVED as `doses_per_day + 1` and kept only as a double-press/mis-log tripwire (force-overridable). The user never sees or enters the "+1".
+- **PRN regime**: unchanged pair — `max_doses_24h` (the label's daily ceiling, e.g. acetaminophen's 5) + minimum spacing. Both enforced. Rationale for keeping both, since it looks redundant: they guard different failure modes. Spacing is LOCAL (gap to the previous dose — it never objects to 8AM/12PM/4PM/8PM/midnight/4AM, six doses, all gaps 4h); the cap is GLOBAL (cumulative count in 24h). Every OTC analgesic label carries both numbers for exactly this reason — toxicity is driven by both too-close dosing and too-many doses, spread out legally, and the long sick day is when they diverge.
+- **Why NOT auto-+1 the existing cap**: silently inflating what the user types weakens the PRN safety ceiling (entering the label's "max 5 doses" and getting an enforced 6 treats a hepatotoxicity bound as a schedule parameter). Same field, opposite roles — that's the conflation to remove.
+- **Why NOT spacing-only**: spacing alone genuinely suffices for scheduled meds (a 12h floor bounds density to ~2/day by arithmetic), but for PRN meds the cap is the label's second line — dropping it loses a real toxicity guardrail precisely when symptoms (and dosing frequency) spike.
+- **Backward compatibility**: entries without `regime` keep current behavior (PRN semantics); no entry-data migration needed if the derived cap is computed at enforcement time. Every fix lands in a commit + version bump; scope sizing says standalone minor — but 2.5 (inventory) touches the same catalog layer heavily, so folding it there is the natural alternate if sequencing allows.
 
 ### 2.4 Bot/webhook push (1.4.0)
 
