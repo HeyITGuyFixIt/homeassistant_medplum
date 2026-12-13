@@ -31,7 +31,8 @@ truth: HA entities are derived state that rebuilds from the server.
 - **Fix mistakes without leaving HA** — `medplum.update_resource` amends a
   mistyped temperature or dose using the resource ID from the sensor attributes or the log-time event;
   FHIR versioning keeps the full history on the server. Soft-delete marks
-  a test dupe `entered-in-error`; nothing is ever hard-deleted.
+  an incorrect record `entered-in-error` — double-presses, wrong meds, or
+  test data; nothing is ever hard-deleted.
 - **Read-back entities**: latest temperature (long-term statistics via
   `state_class: measurement`), fever binary sensor, dose counters,
   hours-since-dose, and a **fever episode ledger** — episodes are maximal
@@ -74,7 +75,7 @@ truth: HA entities are derived state that rebuilds from the server.
   `last_administration_id` (or `dose_history`), or an automation on the
   `medplum_*_logged` events. (The Logbook does not show these - its events
   are entity-bound, and the log-time events fire with no entity context.) Amend corrects the value,
-  dose amount, or time; `action: soft_delete` retires a test dupe.
+  dose amount, or time; `action: soft_delete` retires an incorrect record.
 - **Export for a doctor visit**: the episode ledger sensor's
   `recent_episodes` attribute plus HA's temperature statistics/History
   cards cover the usual visit summary.

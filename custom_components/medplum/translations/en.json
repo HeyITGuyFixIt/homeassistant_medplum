@@ -277,7 +277,7 @@
         },
         "update_resource": {
             "name": "Update resource",
-            "description": "Amend an existing temperature Observation or medication administration, or soft-delete a test dupe. FHIR versioning keeps the full history automatically; nothing is ever hard-deleted.",
+            "description": "Amend an existing temperature Observation or medication administration, or retire it with a soft-delete (marks it entered-in-error). Use for any incorrect record - a double-press, wrong med, or test data. The resource ID comes from the sensor attributes (observation_id / last_administration_id) or the medplum_*_logged event; FHIR versioning keeps the full history automatically; nothing is ever hard-deleted.",
             "fields": {
                 "device": {
                     "name": "Patient",
@@ -293,7 +293,7 @@
                 },
                 "action": {
                     "name": "Action",
-                    "description": "amend (default) changes the value/dose/time; soft_delete marks the record entered-in-error for test-duplicate cleanup."
+                    "description": "amend (default) changes the value/dose/time; soft_delete marks the record entered-in-error, retiring it from guardrails and history - for any incorrect record, not just test data."
                 },
                 "value": {
                     "name": "Corrected value",

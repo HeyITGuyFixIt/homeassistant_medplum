@@ -107,8 +107,10 @@ update_resource:
   name: Update resource
   description: >-
     Amend an existing temperature Observation or medication administration,
-    or soft-delete a test dupe (marks it entered-in-error). FHIR versioning
-    keeps the full history automatically; nothing is ever hard-deleted.
+    or retire it with a soft-delete (marks it entered-in-error). Use for
+    any incorrect record - a double-press, wrong med, or test data. FHIR
+    versioning keeps the full history automatically; nothing is ever
+    hard-deleted.
   fields:
     device:
       name: Patient
@@ -148,7 +150,7 @@ update_resource:
           options:
             - label: "Amend the record"
               value: "amend"
-            - label: "Soft-delete (test dupe cleanup)"
+            - label: "Retire this record (soft-delete)"
               value: "soft_delete"
     value:
       name: Corrected value
