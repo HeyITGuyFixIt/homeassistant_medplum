@@ -50,6 +50,16 @@ All write paths, read-back entities, guardrails (24h dose cap, minimum spacing),
 - **Why NOT spacing-only**: spacing alone genuinely suffices for scheduled meds (a 12h floor bounds density to ~2/day by arithmetic), but for PRN meds the cap is the label's second line — dropping it loses a real toxicity guardrail precisely when symptoms (and dosing frequency) spike.
 - **Backward compatibility**: entries without `regime` keep current behavior (PRN semantics); no entry-data migration needed if the derived cap is computed at enforcement time. Every fix lands in a commit + version bump; scope sizing says standalone minor — but 2.5 (inventory) touches the same catalog layer heavily, so folding it there is the natural alternate if sequencing allows.
 
+### 2.3b Deceased patient marking (queued — small)
+
+Explicitly REJECTED first, so it doesn't get re-litigated: patient deletion from HA. Disconnect already covers "remove from HA" (and never touches Medplum — standing principle); true deletion of a test patient belongs in the Medplum admin console directly, where the deliberateness is proportionate to the irreversibility. FHIR referential integrity means deleting a Patient orphans every Observation/MedicationAdministration referencing them — a data-integrity wound in the source of truth, one misclick away from a config flow. A deceased family member's records must persist regardless, which kills the main "real" use case for deletion.
+
+The legitimate missing piece is FHIR's own modeling of that situation:
+
+- **`Patient.deceasedBoolean` + `deceasedDateTime`** — the medically correct "this family member has died" marker: record persists, status changes. Slot into the existing edit-patient flow (yes/date field), mirroring the 2.3 duplicate-check confirm-before-write pattern.
+- Downstream effects when it ships: keep history/entities visible (their record is the point), exclude from active-care surfaces (med-due reminders, inventory rounds decrementing — cooperates with 2.5's rounds-based math).
+- Same shape applies to a patient who *left the household* (moved out, custody change): disconnect for active care, retain the record.
+
 ### 2.4 Bot/webhook push (1.4.0)
 
 - Medplum Bot POSTs resource-created events to an HA webhook → polling latency disappears.
