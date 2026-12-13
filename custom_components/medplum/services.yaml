@@ -132,8 +132,9 @@ update_resource:
     resource_id:
       name: Resource ID
       description: >-
-        Captured in the Logbook event when the reading or dose was logged
-        (observation_id / administration_id)
+        From the sensor attributes (observation_id /
+        last_administration_id) or the medplum_*_logged event fired at
+        log time
       required: true
       selector:
         text:

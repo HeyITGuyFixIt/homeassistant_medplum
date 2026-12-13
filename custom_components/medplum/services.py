@@ -351,9 +351,11 @@ async def async_handle_update_resource(hass: HomeAssistant, call: ServiceCall) -
         ) from err
     if not current:
         raise HomeAssistantError(
-            f"{resource_type}/{resource_id} not found — the resource ID is "
-            "captured in the Logbook event (observation_id / "
-            "administration_id) when the reading or dose is logged"
+            f"{resource_type}/{resource_id} not found — find the ID in the "
+            "patient's sensor attributes (observation_id / "
+            "last_administration_id) or listen for the "
+            "medplum_temperature_logged / medplum_medication_logged event "
+            "at log time"
         )
 
     subject_ref = ((current.get("subject") or {}).get("reference")) or ""

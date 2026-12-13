@@ -216,6 +216,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     update_schema = vol.Schema(
         {
+            vol.Required(ATTR_DEVICE_ID): str,
             vol.Required(ATTR_RESOURCE_TYPE): vol.In(
                 ("Observation", "MedicationAdministration")
             ),

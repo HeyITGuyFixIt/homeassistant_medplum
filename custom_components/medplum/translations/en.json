@@ -289,7 +289,7 @@
                 },
                 "resource_id": {
                     "name": "Resource ID",
-                    "description": "Captured in the Logbook event when the reading/dose was logged (observation_id / administration_id)."
+                    "description": "From the patient's sensor attributes (observation_id / last_administration_id / dose_history) or the medplum_*_logged event at log time."
                 },
                 "action": {
                     "name": "Action",

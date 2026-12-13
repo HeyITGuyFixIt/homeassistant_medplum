@@ -36,7 +36,7 @@ All write paths, read-back entities, guardrails (24h dose cap, minimum spacing),
 
 ### 2.3 Small wins (1.3.0)
 
-- `medplum.update_resource` — amend fat-fingered temps via the Logbook-captured resource ID. FHIR versioning keeps history automatically; soft-delete cleanup of test dupes rides the same service.
+- `medplum.update_resource` — amend fat-fingered temps via the sensor-attribute/event-captured resource ID. FHIR versioning keeps history automatically; soft-delete cleanup of test dupes rides the same service.
 - Patient creation in options flow, **mandatory duplicate check** (`Patient?name={family}&birthdate={dob}` → confirm dialog) before POST. Deposits to disconnected pool; assignment via existing edit path. Do not chain steps. Identity operations get friction deliberately.
 
 ### 2.3a Guardrail regimes (queued — standalone minor or folded into 2.5)
