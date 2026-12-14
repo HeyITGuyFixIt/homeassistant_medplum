@@ -770,6 +770,14 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                     }
                 )
                 connected = True
+                # The flow aborts below, so Done (which normally turns the
+                # dirty flag into an entry reload) never happens — schedule
+                # the reload ourselves so the new patient's entities appear
+                # without a manual restart. Task runs after this flow
+                # finishes its abort.
+                self.hass.async_create_task(
+                    self.hass.config_entries.async_reload(self.entry.entry_id)
+                )
                 _LOGGER.info(
                     "Created Medplum patient %s (%s) — connected",
                     label,
