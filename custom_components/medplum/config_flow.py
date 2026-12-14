@@ -658,7 +658,9 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         """
         if user_input is not None:
             if user_input.get("confirm_create") == "create":
-                return await self._async_create_patient()
+                # Override: cooling-off stays. Lands disconnected on
+                # purpose; connect deliberately via Discover.
+                return await self._async_create_patient(auto_connect=False)
             self._np = {}
             self._dup_matches = []
             return await self.async_step_init(None)
@@ -689,8 +691,10 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             )
 
         if not self._dup_matches:
-            # Clean check — nothing matches; create without a dialog
-            return await self._async_create_patient()
+            # Clean check — nothing matches; the duplicate gate already did
+            # its job, so create AND connect in one motion (pre-community:
+            # the extra Discover round-trip was ceremony, not safety).
+            return await self._async_create_patient(auto_connect=True)
 
         return self.async_show_form(
             step_id="create_patient_check",
@@ -712,10 +716,15 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             },
         )
 
-    async def _async_create_patient(self) -> FlowResult:
-        """POST the Patient. Deposits to the disconnected pool on purpose:
-        assignment runs through the existing Discover + Edit paths, never
-        chained onto creation."""
+    async def _async_create_patient(self, auto_connect: bool) -> FlowResult:
+        """POST the Patient, then optionally connect it in the same motion.
+
+        auto_connect=True: clean duplicate check -> one-motion create +
+        connect (medication assignment still runs through Edit a patient;
+        that part of the chain keeps its friction).
+        auto_connect=False: duplicate-override -> cooling-off in the
+        disconnected pool on purpose; connect via Discover when sure.
+        """
         client = self._client_from_entry()
         np = self._np
         payload: dict[str, Any] = {
@@ -738,14 +747,49 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         label = f"{np['given']} {np['family']}".strip()
         self._np = {}
         self._dup_matches = []
-        _LOGGER.info(
-            "Created Medplum patient %s (%s) — deposited to the "
-            "disconnected pool, not connected",
-            label,
-            created_id,
-        )
+
+        connected = False
+        if auto_connect:
+            # Same mutation Discover performs for a new patient: append to
+            # CONF_PATIENTS (medications empty; assignment is Edit a
+            # patient's job). Defensive guard: skip if somehow already
+            # connected (retry-after-partial-failure).
+            current = self.entry.data.get(CONF_PATIENTS, [])
+            if not any(p.get("id") == created_id for p in current):
+                self._update_data(
+                    {
+                        CONF_PATIENTS: current
+                        + [
+                            {
+                                "id": created_id,
+                                "name": label,
+                                ATTR_MEDICATIONS: [],
+                                ATTR_USER_ID: None,
+                            }
+                        ]
+                    }
+                )
+                connected = True
+                _LOGGER.info(
+                    "Created Medplum patient %s (%s) — connected",
+                    label,
+                    created_id,
+                )
+            else:
+                _LOGGER.info(
+                    "Created Medplum patient %s (%s) — already connected, "
+                    "skipping auto-connect", label, created_id
+                )
+        else:
+            _LOGGER.info(
+                "Created Medplum patient %s (%s) — deposited to the "
+                "disconnected pool (duplicate override), not connected",
+                label,
+                created_id,
+            )
+
         return self.async_abort(
-            reason="patient_created",
+            reason="patient_created_connected" if connected else "patient_created",
             description_placeholders={"patient": label, "id": created_id},
         )
 

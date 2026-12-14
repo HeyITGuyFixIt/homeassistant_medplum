@@ -13,8 +13,10 @@ truth: HA entities are derived state that rebuilds from the server.
   server data is never modified by connecting or disconnecting.
 - **Patient creation from Home Assistant** — add a family member without
   opening the Medplum app. A mandatory duplicate check (name + birth date)
-  runs before anything is written; new patients land disconnected on
-  purpose, so connecting and assigning medications stays a deliberate act.
+  runs before anything is written. A clean create-and-connect happens in
+  one motion; creating despite a duplicate match lands the patient
+  disconnected on purpose, so a walked-past warning gets a cooling-off
+  period. Assigning medications is always a separate, deliberate step.
 - **Coded FHIR records** — temperatures are `Observation` (LOINC 8310-5),
   doses are `MedicationAdministration` (RxNorm-coded). Exportable,
   portable, usable by any FHIR consumer.

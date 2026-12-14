@@ -231,7 +231,8 @@
         },
         "abort": {
             "no_medications": "No medications in the catalog. Add one first.",
-            "patient_created": "Patient {patient} created in Medplum (id {id}). It is intentionally NOT connected yet — use 'Discover patients' to connect it, then 'Edit a patient's medications' to assign medications and a dose."
+            "patient_created": "Patient {patient} created in Medplum (id {id}) — left disconnected on purpose (created despite a duplicate match). Connect deliberately via \"Discover patients\" when you're sure.",
+            "patient_created_connected": "Patient {patient} created in Medplum (id {id}) and connected. Next: assign their medications and doses via \"Edit a patient's medications\"."
         }
     },
     "services": {
