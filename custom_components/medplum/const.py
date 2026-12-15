@@ -43,6 +43,7 @@ CAT_DISPLAY = "display"
 CAT_DOSE_TEXT = "dose_text"
 CAT_MAX_DOSES_24H = "max_doses_24h"
 CAT_MIN_SPACING_H = "min_spacing_h"
+CAT_FORMULATION = "formulation"  # liquid|tablet|capsule|injection|cream|other
 
 # ---------------------------------------------------------------------------
 # Fever episode settings (entry-level options, with defaults)
@@ -95,10 +96,44 @@ ATTR_FORCE = "force"
 ATTR_SOURCE_VALUE = "original_value"  # Logbook audit: what the caller typed
 ATTR_SOURCE_UNIT = "original_unit"
 
+# ---------------------------------------------------------------------------
+# Resource amendment / soft-delete (Phase 2.3)
+# ---------------------------------------------------------------------------
+SERVICE_UPDATE_RESOURCE = "update_resource"
+ATTR_RESOURCE_TYPE = "resource_type"
+ATTR_RESOURCE_ID = "resource_id"
+ATTR_ACTION = "action"
+ACTION_AMEND = "amend"
+ACTION_SOFT_DELETE = "soft_delete"
+ATTR_VALUE = "value"  # amended Observation value (stored unit preserved)
+ATTR_DOSE_VALUE = "dose_value"  # amended MedicationAdministration amount
+ATTR_DOSE_UNIT = "dose_unit"  # amended dose unit: ml | mg | tab
+
 # Plausibility ranges per service-call unit (enforced live in the handler;
 # the static selector bounds 30-115 are only a typo net)
 CELSIUS_RANGE = (30.0, 45.0)
 FAHRENHEIT_RANGE = (86.0, 113.0)
+
+# ---------------------------------------------------------------------------
+# Formulation -> icon (presentation only; never read by any write path)
+# ---------------------------------------------------------------------------
+FORMULATION_ICONS = {
+    "liquid": "mdi:bottle-tonic-plus",
+    "tablet": "mdi:pill",
+    "capsule": "mdi:pill",
+    "injection": "mdi:needle",
+    "cream": "mdi:medication",
+    "other": "mdi:medication",
+}
+FORMULATION_OPTIONS = {
+    "": "Unspecified",
+    "liquid": "Liquid (suspension, syrup, solution)",
+    "tablet": "Tablet",
+    "capsule": "Capsule",
+    "injection": "Injection",
+    "cream": "Cream / ointment / topical",
+    "other": "Other",
+}
 
 # ---------------------------------------------------------------------------
 # Default medication catalog (SEED ONLY)
@@ -112,6 +147,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
     {
         CAT_KEY: "acetaminophen_susp",
         CAT_RXNORM: "307668",
+        CAT_FORMULATION: "liquid",
         # acetaminophen 160 MG/5ML Oral Suspension (verified via NDC 56062-590-16)
         CAT_DISPLAY: "Acetaminophen 160 mg/5 mL suspension",
         CAT_DOSE_TEXT: "5 mL oral suspension",
@@ -121,6 +157,7 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
     {
         CAT_KEY: "ibuprofen_susp",
         CAT_RXNORM: "197803",
+        CAT_FORMULATION: "liquid",
         # ibuprofen 20 MG/ML Oral Suspension (verified via NDC 0363-0897-26)
         CAT_DISPLAY: "Ibuprofen 100 mg/5 mL suspension (20 mg/mL)",
         CAT_DOSE_TEXT: "5 mL oral suspension",

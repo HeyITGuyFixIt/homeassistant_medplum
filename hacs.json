@@ -1,5 +1,5 @@
 {
   "name": "Medplum",
   "render_readme": true,
-  "homeassistant": "min_version: 2025.1.0"
+  "homeassistant": "2025.1.0"
 }

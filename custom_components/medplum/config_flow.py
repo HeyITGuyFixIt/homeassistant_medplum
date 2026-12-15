@@ -31,6 +31,7 @@ from .const import (
     ATTR_USER_ID,
     CAT_DISPLAY,
     CAT_DOSE_TEXT,
+    CAT_FORMULATION,
     CAT_KEY,
     CAT_MAX_DOSES_24H,
     CAT_MIN_SPACING_H,
@@ -47,6 +48,7 @@ from .const import (
     DEFAULT_FEVER_THRESHOLD,
     DOMAIN,
     TEMP_UNIT_SYSTEM,
+    FORMULATION_OPTIONS,
 )
 from .rxnav import RxNavError, async_lookup_ndc, async_search_by_name
 
@@ -56,7 +58,7 @@ STEP_SERVER = "server"
 STEP_PATIENTS = "patients"
 STEP_PATIENT = "patient"
 
-MENU_ACTIONS = ("rediscover", "edit_patient", "manage_medications", "settings")
+MENU_ACTIONS = ("create_patient", "rediscover", "edit_patient", "manage_medications", "settings")
 
 # Lookup mode selectors (Phase 2.2: NDC/name lookup)
 LOOKUP_MODE_NDC = "ndc"
@@ -152,6 +154,15 @@ def coded_catalog(catalog: dict[str, dict[str, Any]]) -> dict[str, str]:
         for k, v in catalog.items()
         if v.get(CAT_RXNORM)
     }
+
+
+def formulation_selector() -> selector.SelectSelector:
+    """Dropdown for the catalog formulation field (icon choice).
+
+    Labels come from const.FORMULATION_OPTIONS — one source of truth for
+    what the forms offer and what icons.py maps.
+    """
+    return single_select(dict(FORMULATION_OPTIONS))
 
 
 def slugify(text: str) -> str:
@@ -412,6 +423,8 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
         self._med_prefill: dict[str, str] = {}
         self._edit_med_key: str | None = None
         self._dirty: bool = False  # entry data mutated: reload on Done
+        self._np: dict[str, str] = {}
+        self._dup_matches: list[dict[str, Any]] = []
 
     @property
     def entry(self):
@@ -493,6 +506,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             return await getattr(self, f"async_step_{action}")()
 
         actions = {
+            "create_patient": "Add a patient (create in Medplum)",
             "rediscover": "Discover patients",
             "edit_patient": "Edit a patient's medications",
             "manage_medications": "Manage medication catalog",
@@ -590,6 +604,201 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 "patient_dob": self._dobs.get(pid) or "unknown",
                 "remaining": str(len(self._redis_queue)),
             },
+        )
+
+    # Patient creation (Phase 2.3) ----------------------------------------
+    def _create_patient_schema(self) -> vol.Schema:
+        np = self._np
+        return vol.Schema(
+            {
+                vol.Required("given", default=np.get("given", "")): str,
+                vol.Required("family", default=np.get("family", "")): str,
+                vol.Required("birth_date", default=np.get("birth_date", "")): selector.DateSelector(
+                    selector.DateSelectorConfig()
+                ),
+                vol.Optional("gender", default=np.get("gender", "")): single_select(
+                    {
+                        "": "Unspecified",
+                        "female": "Female",
+                        "male": "Male",
+                        "other": "Other",
+                    }
+                ),
+            }
+        )
+
+    async def async_step_create_patient(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Step 1: capture the identity. Friction is deliberate — patient
+        creation is an identity operation like medication codes."""
+        if user_input is not None:
+            bd = user_input.get("birth_date")
+            self._np = {
+                "given": str(user_input["given"]).strip(),
+                "family": str(user_input["family"]).strip(),
+                "birth_date": str(getattr(bd, "isoformat", lambda: bd)()),
+                "gender": str(user_input.get("gender") or "").strip(),
+            }
+            return await self.async_step_create_patient_check(None)
+        return self.async_show_form(
+            step_id="create_patient",
+            data_schema=self._create_patient_schema(),
+        )
+
+    async def async_step_create_patient_check(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Step 2: MANDATORY duplicate check before any POST.
+
+        `Patient?name={family}&birthdate={dob}`; a build that does not
+        index `birthdate` on Patient degrades to a name search with the
+        birth date re-checked client-side (standing rule: assume a search
+        parameter is not indexed until probed).
+        """
+        if user_input is not None:
+            if user_input.get("confirm_create") == "create":
+                # Override: cooling-off stays. Lands disconnected on
+                # purpose; connect deliberately via Discover.
+                return await self._async_create_patient(auto_connect=False)
+            self._np = {}
+            self._dup_matches = []
+            return await self.async_step_init(None)
+
+        np = self._np
+        client = self._client_from_entry()
+        params: dict[str, str] = {"name": np["family"], "_count": "50"}
+        try:
+            try:
+                entries = await client.async_search(
+                    "Patient", {**params, "birthdate": np["birth_date"]}
+                )
+            except MedplumError:
+                # Unindexed-parameter 400s land here (the `date` lesson);
+                # fall back to name search and re-filter client-side.
+                entries = await client.async_search("Patient", params)
+            self._dup_matches = [
+                e["resource"]
+                for e in entries
+                if (e.get("resource") or {}).get("birthDate") == np["birth_date"]
+            ]
+        except (MedplumAuthError, MedplumError) as err:
+            _LOGGER.warning("Medplum duplicate check failed: %s", err)
+            return self.async_show_form(
+                step_id="create_patient",
+                data_schema=self._create_patient_schema(),
+                errors={"base": "cannot_connect"},
+            )
+
+        if not self._dup_matches:
+            # Clean check — nothing matches; the duplicate gate already did
+            # its job, so create AND connect in one motion (pre-community:
+            # the extra Discover round-trip was ceremony, not safety).
+            return await self._async_create_patient(auto_connect=True)
+
+        return self.async_show_form(
+            step_id="create_patient_check",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("confirm_create"): single_select(
+                        {
+                            "cancel": "Cancel — do not create",
+                            "create": "Create anyway",
+                        }
+                    )
+                }
+            ),
+            description_placeholders={
+                "count": str(len(self._dup_matches)),
+                "matches": "; ".join(
+                    patient_label(m) for m in self._dup_matches
+                ),
+            },
+        )
+
+    async def _async_create_patient(self, auto_connect: bool) -> FlowResult:
+        """POST the Patient, then optionally connect it in the same motion.
+
+        auto_connect=True: clean duplicate check -> one-motion create +
+        connect (medication assignment still runs through Edit a patient;
+        that part of the chain keeps its friction).
+        auto_connect=False: duplicate-override -> cooling-off in the
+        disconnected pool on purpose; connect via Discover when sure.
+        """
+        client = self._client_from_entry()
+        np = self._np
+        payload: dict[str, Any] = {
+            "resourceType": "Patient",
+            "name": [{"family": np["family"], "given": [np["given"]]}],
+            "birthDate": np["birth_date"],
+        }
+        if np["gender"]:
+            payload["gender"] = np["gender"]
+        try:
+            created = await client.async_create("Patient", payload)
+        except MedplumError as err:
+            _LOGGER.warning("Medplum patient creation failed: %s", err)
+            return self.async_show_form(
+                step_id="create_patient",
+                data_schema=self._create_patient_schema(),
+                errors={"base": "create_failed"},
+            )
+        created_id = str(created.get("id", ""))
+        label = f"{np['given']} {np['family']}".strip()
+        self._np = {}
+        self._dup_matches = []
+
+        connected = False
+        if auto_connect:
+            # Same mutation Discover performs for a new patient: append to
+            # CONF_PATIENTS (medications empty; assignment is Edit a
+            # patient's job). Defensive guard: skip if somehow already
+            # connected (retry-after-partial-failure).
+            current = self.entry.data.get(CONF_PATIENTS, [])
+            if not any(p.get("id") == created_id for p in current):
+                self._update_data(
+                    {
+                        CONF_PATIENTS: current
+                        + [
+                            {
+                                "id": created_id,
+                                "name": label,
+                                ATTR_MEDICATIONS: [],
+                                ATTR_USER_ID: None,
+                            }
+                        ]
+                    }
+                )
+                connected = True
+                # The flow aborts below, so Done (which normally turns the
+                # dirty flag into an entry reload) never happens — schedule
+                # the reload ourselves so the new patient's entities appear
+                # without a manual restart. Task runs after this flow
+                # finishes its abort.
+                self.hass.async_create_task(
+                    self.hass.config_entries.async_reload(self.entry.entry_id)
+                )
+                _LOGGER.info(
+                    "Created Medplum patient %s (%s) — connected",
+                    label,
+                    created_id,
+                )
+            else:
+                _LOGGER.info(
+                    "Created Medplum patient %s (%s) — already connected, "
+                    "skipping auto-connect", label, created_id
+                )
+        else:
+            _LOGGER.info(
+                "Created Medplum patient %s (%s) — deposited to the "
+                "disconnected pool (duplicate override), not connected",
+                label,
+                created_id,
+            )
+
+        return self.async_abort(
+            reason="patient_created_connected" if connected else "patient_created",
+            description_placeholders={"patient": label, "id": created_id},
         )
 
     # Edit patient ---------------------------------------------------------
@@ -882,6 +1091,7 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                     CAT_KEY: key,
                     CAT_RXNORM: rxnorm,
                     CAT_DISPLAY: display,
+                    CAT_FORMULATION: str(user_input.get(CAT_FORMULATION) or ""),
                     CAT_DOSE_TEXT: str(user_input.get(CAT_DOSE_TEXT, "")).strip()
                     or "1 dose",
                     CAT_MAX_DOSES_24H: int(user_input.get(CAT_MAX_DOSES_24H) or 5),
@@ -904,6 +1114,9 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 vol.Required(
                     CAT_RXNORM, default=self._med_prefill.get(CAT_RXNORM, "")
                 ): str,
+                vol.Optional(
+                    CAT_FORMULATION, default=""
+                ): formulation_selector(),
                 vol.Optional(CAT_DOSE_TEXT, default="1 dose"): str,
                 vol.Optional(
                     CAT_MAX_DOSES_24H, default=5
@@ -963,6 +1176,11 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
                 new_entry = dict(current)
                 new_entry[CAT_RXNORM] = rxnorm
                 new_entry[CAT_DISPLAY] = display
+                new_entry[CAT_FORMULATION] = str(
+                    user_input.get(CAT_FORMULATION)
+                    or current.get(CAT_FORMULATION)
+                    or ""
+                )
                 new_entry[CAT_DOSE_TEXT] = (
                     str(user_input.get(CAT_DOSE_TEXT, "")).strip()
                     or current.get(CAT_DOSE_TEXT)
@@ -990,6 +1208,10 @@ class MedplumOptionsFlowHandler(OptionsFlowWithReload):
             {
                 vol.Required(CAT_DISPLAY, default=current[CAT_DISPLAY]): str,
                 vol.Required(CAT_RXNORM, default=current[CAT_RXNORM]): str,
+                vol.Optional(
+                    CAT_FORMULATION,
+                    default=current.get(CAT_FORMULATION, ""),
+                ): formulation_selector(),
                 vol.Optional(
                     CAT_DOSE_TEXT, default=current.get(CAT_DOSE_TEXT, "1 dose")
                 ): str,
