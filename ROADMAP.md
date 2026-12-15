@@ -19,7 +19,7 @@ All write paths, read-back entities, guardrails (24h dose cap, minimum spacing),
 - Buttons read their patient's stored dose — tap-to-log dose-correct, zero entry.
 - Verified live: dose wizard end-to-end, button dose writes, structured dose Quantity landing in MedicationAdministration.
 - Known scars (fixed in flight): registry-time type-confusion crash in `extra_state_attributes` eagerly evaluated at registration; dose-queue IndexError that silently dropped the final wizard submission — anything entered during that window was not persisted.
-- First application: Gianna 3.75 mL acetaminophen + 3.75 mL ibuprofen (held at lower band until stably >22 lb — a dosing strategy, not a chart default). Pediatrician-confirmed mg/kg ranges get stamped at the follow-up visit.
+- First application: 3.75 mL acetaminophen + 3.75 mL ibuprofen (held at lower band until stably >22 lb — a dosing strategy, not a chart default). Pediatrician-confirmed mg/kg ranges get stamped at the follow-up visit.
 
 ### 2.2 NDC medication lookup (1.2.0 — shipped, PR #1)
 
@@ -95,7 +95,7 @@ Generalize the temperature machinery to more coded Observations. The fever pipel
 
 - **Body weight — first citizen** (LOINC 29463-7): `medplum.log_weight` service (device picker + `weight_value`/`weight_unit` lbs|kg|oz + `effective_datetime` for backfill — the growth-track data from the other conversation is a backfill job, same as the fever history was).
   - Weight sensor per patient, `state_class: measurement`, long-term statistics — the growth curve renders in HA's native graphs for free. `reading_history` attribute pattern carries the series.
-  - Downstream payoff: the **dose-band assistant** — automation/template logic that flags when a stored dose (Gianna at 3.75 mL, waiting to clear 22 lb "stably") should be revisited against the latest weight. The stored doses from 2.1 become weight-aware: system nudges you at the band boundary instead of you noticing at a checkup. Weight-band boundaries per medication live in the catalog (optional field).
+  - Downstream payoff: the **dose-band assistant** — automation/template logic that flags when a stored dose (patient at 3.75 mL, waiting to clear 22 lb "stably") should be revisited against the latest weight. The stored doses from 2.1 become weight-aware: system nudges you at the band boundary instead of you noticing at a checkup. Weight-band boundaries per medication live in the catalog (optional field).
 - **Height/length** (LOINC 8302-2 / 8306-3): same service shape (`log_height`, cm|in); pediatric growth charts need both axes eventually.
 - **Head circumference** (LOINC 9843-4): the third infant-checkup staple.
 - **Blood pressure** (LOINC 85354-9 panel, components 8480-6 systolic / 8462-4 diastolic): `medplum.log_blood_pressure` with separate systolic/diastolic fields. Stored as one Observation with two `component` values (the FHIR-correct shape), not two Observations. Sensor state = systolic, diastolic as an attribute (or a combined "120/80" state if cleaner); both values feed long-term statistics for trend graphs.
@@ -139,7 +139,7 @@ Import historical records from the providers you actually use — the pediatrici
 
 **The merge pipeline — where the real work lives.** Blind `$ccda-import` is a duplication machine: the doc re-describes fevers, meds, and checkups you already entered. Therefore:
 - **Stage, never import directly.** Converted resources land in a staging area (the disconnected-pool concept from 2.3, generalized), not the canonical patient. Staging means a "loser" in a merge decision simply never gets created — no post-hoc deletion dance on mis-merges.
-- **Patient-level matching first**: demographic scoring (DOB exact match, fuzzy name, gender, address) → ranked candidates → user picks "this is Gianna" / "new person." An extended version of the 2.3 duplicate-check pattern.
+- **Patient-level matching first**: demographic scoring (DOB exact match, fuzzy name, gender, address) → ranked candidates → user picks "this is Jane Doe" / "new person." An extended version of the 2.3 duplicate-check pattern.
 - **Resource-level matching**: same type + code overlap + temporal proximity (the doc's 101.2 at 2:15 PM vs. your manually-logged 101.2 at 2:15 PM) → side-by-side review: **keep both / prefer mine / prefer imported**. Never auto-resolve — same confirm-before-write rule as identity operations, because a mis-merged medical record is worse than a duplicate.
 - **Medication reconciliation** as its own sub-step: imported meds (often with RxNorm codes) offered as catalog candidates or links to existing catalog entries — this is where C-CDA meds meet 2.1's stored doses.
 - **Idempotency**: fingerprint the source document; re-uploading the same file reports "already imported, here's what happened last time."
