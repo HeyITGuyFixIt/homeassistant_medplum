@@ -148,12 +148,14 @@ def prune_disconnected_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     stale device and its entities linger as 'unavailable' forever unless
     something removes them. Runs on every entry setup, so it also heals
     any orphan left by older versions.
+
+    Iterates this entry's devices via async_entries_for_config_entry;
+    reading the registry.devices mapping and DeviceEntry.config_entries
+    are deprecated in Home Assistant (broken in 2027.9 / 2027.10).
     """
     registry = dr.async_get(hass)
     connected = {p["id"] for p in entry.data.get(CONF_PATIENTS, [])}
-    for device in list(registry.devices.values()):
-        if entry.entry_id not in device.config_entries:
-            continue
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
         for domain, pid in device.identifiers:
             if domain == DOMAIN and pid not in connected:
                 registry.async_remove_device(device.id)
