@@ -55,7 +55,6 @@ class MedicationLogButton(ButtonEntity):
     """
 
     _attr_has_entity_name = True
-    _attr_icon = "mdi:pill"
 
     def __init__(
         self, coordinator, patient_conf: dict[str, Any], med: dict[str, Any]
@@ -66,6 +65,7 @@ class MedicationLogButton(ButtonEntity):
         pid = patient_conf["id"]
         self._attr_unique_id = f"{pid}_log_{med['key']}"
         self._attr_name = f"Log {med[CAT_DISPLAY]}"
+        self._attr_icon = coordinator.med_icon(med)
         self.entity_id = (
             f"button.{self._slug(patient_conf.get('name', pid))}_"
             f"log_{self._slug(med['key'])}"

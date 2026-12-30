@@ -8,6 +8,7 @@ from homeassistant.helpers import selector
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers import device_registry as dr
 
 from .api import MedplumClient, MedplumError
 from .const import (
@@ -25,6 +26,13 @@ from .const import (
     DOMAIN,
     SERVICE_LOG_MEDICATION,
     SERVICE_LOG_TEMPERATURE,
+    SERVICE_UPDATE_RESOURCE,
+    ATTR_RESOURCE_TYPE,
+    ATTR_RESOURCE_ID,
+    ATTR_ACTION,
+    ATTR_VALUE,
+    ATTR_DOSE_VALUE,
+    ATTR_DOSE_UNIT,
 )
 from .coordinator import MedplumDataUpdateCoordinator
 from . import services as svc
@@ -132,6 +140,50 @@ def prune_stale_assignments(hass: HomeAssistant, entry: ConfigEntry) -> None:
         )
 
 
+def prune_disconnected_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove device-registry devices for patients no longer connected.
+
+    The registry is persistent: disconnecting a patient (rediscover
+    uncheck) stops entities from being recreated on reload, but the
+    stale device and its entities linger as 'unavailable' forever unless
+    something removes them. Runs on every entry setup, so it also heals
+    any orphan left by older versions.
+    """
+    registry = dr.async_get(hass)
+    connected = {p["id"] for p in entry.data.get(CONF_PATIENTS, [])}
+    for device in list(registry.devices.values()):
+        if entry.entry_id not in device.config_entries:
+            continue
+        for domain, pid in device.identifiers:
+            if domain == DOMAIN and pid not in connected:
+                registry.async_remove_device(device.id)
+                _LOGGER.info(
+                    "Removed device for disconnected patient %s (entry %s)",
+                    pid, entry.title,
+                )
+                break
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, config_entry: ConfigEntry, device_entry
+) -> bool:
+    """Allow GUI deletion ONLY for orphaned patient devices.
+
+    A connected patient's device cannot be deleted from the device page -
+    that's what Disconnect (rediscover uncheck) is for; deleting a live
+    device would just orphan its data path. Orphans (patient no longer in
+    CONF_PATIENTS) are deletable, and async_setup_entry would prune them
+    anyway.
+    """
+    connected = {
+        p["id"] for p in config_entry.data.get(CONF_PATIENTS, [])
+    }
+    for domain, pid in device_entry.identifiers:
+        if domain == DOMAIN:
+            return pid not in connected
+    return False
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up one Medplum server (one entry per server/project)."""
     hass.data.setdefault(DOMAIN, {})
@@ -139,6 +191,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Self-heal any assignments referencing keys removed from the catalog
     # (see prune_stale_assignments — prevents the edit-flow deadlock).
     prune_stale_assignments(hass, entry)
+
+    # Drop registry leftovers for patients disconnected since last setup
+    # (device registry is persistent; nothing else cleans these up).
+    prune_disconnected_devices(hass, entry)
 
     client = MedplumClient(
         entry.data[CONF_BASE_URL],
@@ -207,9 +263,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.exception("log_medication failed")
             raise
 
+    update_schema = vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): str,
+            vol.Required(ATTR_RESOURCE_TYPE): vol.In(
+                ("Observation", "MedicationAdministration")
+            ),
+            vol.Required(ATTR_RESOURCE_ID): str,
+            vol.Optional(ATTR_ACTION): vol.Any(None, "amend", "soft_delete"),
+            vol.Optional(ATTR_VALUE): vol.Any(None, float, int),
+            vol.Optional(ATTR_DOSE_VALUE): vol.Any(None, float, int),
+            vol.Optional(ATTR_DOSE_UNIT): vol.Any(None, "ml", "mg", "tab"),
+            vol.Optional(ATTR_EFFECTIVE_DATETIME): vol.Any(
+                None, selector.DateTimeSelector()
+            ),
+        }
+    )
+
+    async def _handle_update(call):
+        try:
+            await svc.async_handle_update_resource(hass, call)
+        except Exception:
+            _LOGGER.exception("update_resource failed")
+            raise
+
     hass.services.async_register(DOMAIN, SERVICE_LOG_TEMPERATURE, _handle_temp)
     hass.services.async_register(
         DOMAIN, SERVICE_LOG_MEDICATION, _handle_med, schema=med_schema
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_UPDATE_RESOURCE, _handle_update, schema=update_schema
     )
 
     return True
@@ -221,6 +304,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.config_entries.async_entries(DOMAIN):
-            for name in (SERVICE_LOG_TEMPERATURE, SERVICE_LOG_MEDICATION):
+            for name in (SERVICE_LOG_TEMPERATURE, SERVICE_LOG_MEDICATION, SERVICE_UPDATE_RESOURCE):
                 hass.services.async_remove(DOMAIN, name)
     return unload_ok

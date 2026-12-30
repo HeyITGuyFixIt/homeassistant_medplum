@@ -32,6 +32,7 @@ from .const import (
     SCAN_INTERVAL_MINUTES,
     TEMP_UNIT_SYSTEM,
 )
+from .icons import med_icon
 from .models import (
     TempReading,
     derive_episodes,
@@ -206,3 +207,7 @@ class MedplumDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if med["key"] == key:
                 return med
         return None
+
+    def med_icon(self, med: dict[str, Any]) -> str:
+        """Icon for a merged med config; defaults to mdi:medication."""
+        return med_icon(med.get("formulation"))
